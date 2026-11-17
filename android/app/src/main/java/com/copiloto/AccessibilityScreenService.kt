@@ -103,6 +103,11 @@ class AccessibilityScreenService : AccessibilityService() {
     time: String,
     rate: String,
     suggestedFare: String,
+    fuelCost: String,
+    oilCost: String,
+    totalVehicleCost: String,
+    netFare: String,
+    vehicleCostsConfigured: Boolean,
     classification: String,
     backgroundColor: String,
     onComplete: (Exception?) -> Unit,
@@ -124,13 +129,16 @@ class AccessibilityScreenService : AccessibilityService() {
         val card = LinearLayout(this).apply {
           orientation = LinearLayout.HORIZONTAL
           gravity = Gravity.CENTER_VERTICAL
-          setPadding(dp(12), dp(12), dp(12), dp(12))
+          setPadding(dp(12), dp(7), dp(12), dp(7))
           background = GradientDrawable().apply {
             setColor(Color.WHITE)
             cornerRadius = dp(18).toFloat()
             setStroke(dp(1), Color.parseColor("#E5EBE7"))
           }
           elevation = dp(10).toFloat()
+          isClickable = true
+          contentDescription = "Fechar farol de valores"
+          setOnClickListener { removeFareSignalView() }
         }
         val signalColor = Color.parseColor(backgroundColor)
         val signalTextColor = if (classification == "média") {
@@ -178,7 +186,7 @@ class AccessibilityScreenService : AccessibilityService() {
         heading.addView(
           signalText(classification.uppercase(), 9f, true, signalTextColor).apply {
             letterSpacing = 0.06f
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(dp(8), dp(3), dp(8), dp(3))
             background = GradientDrawable().apply {
               setColor(badgeColor)
               cornerRadius = dp(10).toFloat()
@@ -190,51 +198,38 @@ class AccessibilityScreenService : AccessibilityService() {
         val distanceRow = LinearLayout(this).apply {
           orientation = LinearLayout.HORIZONTAL
           gravity = Gravity.CENTER_VERTICAL
-          setPadding(0, dp(7), 0, 0)
+          setPadding(0, dp(3), 0, 0)
         }
         distanceRow.addView(
           signalIcon(R.drawable.ic_fare_distance, signalColor),
-          LinearLayout.LayoutParams(dp(21), dp(21)).apply {
-            marginEnd = dp(7)
+          LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+            marginEnd = dp(5)
           },
         )
-        val distanceCopy = LinearLayout(this).apply {
-          orientation = LinearLayout.VERTICAL
-          addView(
-            signalText(
-              "DISTÂNCIA TOTAL",
-              9f,
-              true,
-              Color.parseColor("#758079"),
-            ).apply {
-              letterSpacing = 0.08f
-            },
-          )
-          addView(
-            signalText(distance, 26f, true, Color.parseColor("#17231D")).apply {
-              includeFontPadding = false
-              setPadding(0, dp(1), 0, 0)
-            },
-          )
-        }
         distanceRow.addView(
-          distanceCopy,
-          LinearLayout.LayoutParams(
-            0,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            1f,
-          ),
+          signalText("DISTÂNCIA", 8f, true, Color.parseColor("#758079")),
+        )
+        distanceRow.addView(
+          signalText(distance, 22f, true, Color.parseColor("#17231D")).apply {
+            includeFontPadding = false
+            setPadding(dp(5), 0, 0, 0)
+          },
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
         offerDetails.addView(distanceRow)
 
         val metrics = LinearLayout(this).apply {
           orientation = LinearLayout.HORIZONTAL
-          setPadding(0, dp(9), 0, 0)
+          setPadding(0, dp(5), 0, 0)
         }
         listOf(
           Triple(R.drawable.ic_fare_money, "VALOR", fare),
           Triple(R.drawable.ic_fare_time, "TEMPO", time),
-          Triple(R.drawable.ic_fare_money, "POR KM", rate),
+          Triple(
+            R.drawable.ic_fare_money,
+            if (vehicleCostsConfigured) "LÍQ./KM" else "POR KM",
+            rate,
+          ),
         ).forEachIndexed { index, (icon, label, value) ->
           metrics.addView(
             signalMetric(icon, label, value),
@@ -245,10 +240,94 @@ class AccessibilityScreenService : AccessibilityService() {
         }
         offerDetails.addView(metrics)
 
+        val vehicleCosts = LinearLayout(this).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+          setPadding(dp(6), dp(5), dp(6), dp(5))
+          background = GradientDrawable().apply {
+            setColor(Color.parseColor("#F3F6F4"))
+            cornerRadius = dp(8).toFloat()
+          }
+        }
+        if (vehicleCostsConfigured) {
+          listOf(
+            Triple<Int?, String, String>(R.drawable.ic_fare_fuel, "GASOLINA", fuelCost),
+            Triple(R.drawable.ic_fare_oil, "ÓLEO", oilCost),
+            Triple(null, "CUSTOS", totalVehicleCost),
+            Triple(null, "LÍQUIDO", netFare),
+          ).forEachIndexed { index, (icon, label, value) ->
+            val costMetric = LinearLayout(this).apply {
+              orientation = LinearLayout.VERTICAL
+              val labelRow = LinearLayout(this@AccessibilityScreenService).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+              }
+              if (icon != null) {
+                labelRow.addView(
+                  signalIcon(icon, Color.parseColor("#7A857F")),
+                  LinearLayout.LayoutParams(dp(12), dp(12)).apply {
+                    marginEnd = dp(2)
+                  },
+                )
+              }
+              labelRow.addView(
+                signalText(
+                  label,
+                  7f,
+                  true,
+                  if (label == "LÍQUIDO") Color.parseColor("#146B56")
+                  else Color.parseColor("#7A857F"),
+                ).apply {
+                  maxLines = 1
+                },
+              )
+              addView(labelRow)
+              addView(
+                signalText(
+                  value,
+                  9f,
+                  true,
+                  if (label == "LÍQUIDO") Color.parseColor("#146B56")
+                  else Color.parseColor("#26332C"),
+                ).apply {
+                  includeFontPadding = false
+                  maxLines = 1
+                },
+              )
+            }
+            vehicleCosts.addView(
+              costMetric,
+              LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (index < 3) marginEnd = dp(2)
+              },
+            )
+          }
+        } else {
+          vehicleCosts.addView(
+            signalText(
+              "CUSTOS NÃO CONFIGURADOS · configure no Copiloto",
+              8f,
+              false,
+              Color.parseColor("#65716B"),
+            ).apply {
+              maxLines = 1
+            },
+          )
+        }
+        offerDetails.addView(
+          vehicleCosts,
+          LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+          ).apply {
+            topMargin = dp(5)
+          },
+        )
+
         val suggestion = LinearLayout(this).apply {
           orientation = LinearLayout.HORIZONTAL
           gravity = Gravity.CENTER_VERTICAL
-          setPadding(dp(9), dp(7), dp(9), dp(7))
+          setPadding(dp(8), dp(4), dp(8), dp(4))
           background = GradientDrawable().apply {
             setColor(Color.parseColor("#EDF6F0"))
             cornerRadius = dp(10).toFloat()
@@ -256,8 +335,8 @@ class AccessibilityScreenService : AccessibilityService() {
         }
         suggestion.addView(
           signalIcon(R.drawable.ic_fare_spark, Color.parseColor("#146B56")),
-          LinearLayout.LayoutParams(dp(16), dp(16)).apply {
-            marginEnd = dp(6)
+          LinearLayout.LayoutParams(dp(14), dp(14)).apply {
+            marginEnd = dp(4)
           },
         )
         suggestion.addView(
@@ -277,12 +356,12 @@ class AccessibilityScreenService : AccessibilityService() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
           ).apply {
-            topMargin = dp(10)
+            topMargin = dp(5)
           },
         )
 
         val overlay = FrameLayout(this).apply {
-          setPadding(dp(12), dp(8), dp(12), dp(8))
+          setPadding(dp(12), dp(5), dp(12), dp(5))
           addView(
             card,
             FrameLayout.LayoutParams(
@@ -296,7 +375,7 @@ class AccessibilityScreenService : AccessibilityService() {
           WindowManager.LayoutParams.WRAP_CONTENT,
           WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
           WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
           android.graphics.PixelFormat.TRANSLUCENT,
         ).apply {
@@ -321,10 +400,10 @@ class AccessibilityScreenService : AccessibilityService() {
     LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       gravity = Gravity.CENTER
-      setPadding(dp(8), dp(8), dp(8), dp(8))
+      setPadding(dp(5), dp(5), dp(5), dp(5))
       background = GradientDrawable().apply {
         setColor(Color.parseColor("#202925"))
-        cornerRadius = dp(18).toFloat()
+        cornerRadius = dp(14).toFloat()
       }
 
       val activeIndex = when (classification) {
@@ -348,9 +427,9 @@ class AccessibilityScreenService : AccessibilityService() {
               elevation = dp(4).toFloat()
             }
           },
-          LinearLayout.LayoutParams(dp(18), dp(18)).apply {
-            topMargin = dp(3)
-            bottomMargin = dp(3)
+          LinearLayout.LayoutParams(dp(15), dp(15)).apply {
+            topMargin = dp(2)
+            bottomMargin = dp(2)
           },
         )
       }

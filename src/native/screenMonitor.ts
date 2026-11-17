@@ -33,6 +33,11 @@ interface ScreenMonitorNativeModule {
     time: string,
     rate: string,
     suggestedFare: string,
+    fuelCost: string,
+    oilCost: string,
+    totalVehicleCost: string,
+    netFare: string,
+    vehicleCostsConfigured: boolean,
     classification: string,
     backgroundColor: string,
   ): Promise<void>;
@@ -151,6 +156,11 @@ export const screenMonitor = {
       signal.timeLabel,
       signal.rateLabel,
       signal.suggestedFareLabel,
+      signal.fuelCostLabel,
+      signal.oilCostLabel,
+      signal.totalVehicleCostLabel,
+      signal.netFareLabel,
+      signal.vehicleCostsConfigured,
       signal.classification,
       signal.backgroundColor,
     );

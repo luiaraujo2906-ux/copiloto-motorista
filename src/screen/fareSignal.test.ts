@@ -1,6 +1,13 @@
 import {calculateFareSignal} from './fareSignal';
 
 describe('calculateFareSignal', () => {
+  const vehicleCosts = {
+    fuelEfficiencyKmPerLiter: 10,
+    fuelPricePerLiter: 6,
+    oilChangeIntervalKm: 5000,
+    oilPrice: 200,
+  };
+
   const createOffer = (fare: string) => ({
     rideValue: [fare],
     pickupTimeDistance: ['7 min (867 m)'],
@@ -27,6 +34,40 @@ describe('calculateFareSignal', () => {
       calculateFareSignal(createOffer('R$4,20'), 2.25)?.suggestedFareLabel,
     ).toBe('R$ 5,55');
     expect(calculateFareSignal(createOffer('R$4,20'), 0)).toBeNull();
+  });
+
+  it('deducts fuel and prorated oil costs before classifying a configured offer', () => {
+    expect(
+      calculateFareSignal(createOffer('R$4,20'), 1.5, vehicleCosts),
+    ).toMatchObject({
+      fare: 4.2,
+      fuelCost: expect.closeTo(1.4802),
+      oilCost: expect.closeTo(0.09868),
+      totalVehicleCost: expect.closeTo(1.57888),
+      netFare: expect.closeTo(2.62112),
+      ratePerKm: expect.closeTo(2.62112 / 2.467),
+      grossRatePerKm: expect.closeTo(4.2 / 2.467),
+      vehicleCostsConfigured: true,
+      classification: 'ruim',
+      fuelCostLabel: 'R$ 1,48',
+      oilCostLabel: 'R$ 0,10',
+      totalVehicleCostLabel: 'R$ 1,58',
+      netFareLabel: 'R$ 2,62',
+    });
+  });
+
+  it('does not apply incomplete or non-positive vehicle cost settings', () => {
+    expect(
+      calculateFareSignal(createOffer('R$4,20'), 1.5, {
+        ...vehicleCosts,
+        oilPrice: 0,
+      }),
+    ).toMatchObject({
+      totalVehicleCost: 0,
+      netFare: 4.2,
+      vehicleCostsConfigured: false,
+      classification: 'boa',
+    });
   });
 
   it.each([

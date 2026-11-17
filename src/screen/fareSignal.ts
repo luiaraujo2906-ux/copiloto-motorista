@@ -1,18 +1,52 @@
 export type FareSignal = {
   fare: number;
+  netFare: number;
   totalDistanceKm: number;
   totalMinutes: number;
   ratePerKm: number;
+  grossRatePerKm: number;
+  fuelCost: number;
+  oilCost: number;
+  totalVehicleCost: number;
+  vehicleCostsConfigured: boolean;
   classification: 'ruim' | 'média' | 'boa';
   backgroundColor: string;
   fareLabel: string;
+  netFareLabel: string;
   distanceLabel: string;
   timeLabel: string;
   rateLabel: string;
+  grossRateLabel: string;
+  fuelCostLabel: string;
+  oilCostLabel: string;
+  totalVehicleCostLabel: string;
   suggestedFareLabel: string;
 };
 
 export const DEFAULT_DRIVER_RATE_PER_KM = 1.5;
+
+export type VehicleCostSettings = {
+  fuelEfficiencyKmPerLiter: number;
+  fuelPricePerLiter: number;
+  oilChangeIntervalKm: number;
+  oilPrice: number;
+};
+
+export function calculateVehicleCosts(
+  distanceKm: number,
+  settings: VehicleCostSettings,
+) {
+  const fuelCost =
+    (distanceKm / settings.fuelEfficiencyKmPerLiter) *
+    settings.fuelPricePerLiter;
+  const oilCost = (distanceKm / settings.oilChangeIntervalKm) * settings.oilPrice;
+
+  return {
+    fuelCost,
+    oilCost,
+    totalVehicleCost: fuelCost + oilCost,
+  };
+}
 
 function parseBrazilianNumber(value: string) {
   const normalized = value.includes(',')
@@ -55,6 +89,7 @@ function formatNumber(value: number) {
 export function calculateFareSignal(
   extractedData: Record<string, string[]>,
   driverRatePerKm = DEFAULT_DRIVER_RATE_PER_KM,
+  vehicleCostSettings?: VehicleCostSettings,
 ): FareSignal | null {
   const fareValue = extractedData.rideValue?.[0];
   const pickupValue = extractedData.pickupTimeDistance?.[0];
@@ -78,7 +113,22 @@ export function calculateFareSignal(
     return null;
   }
 
-  const ratePerKm = fare / totalDistanceKm;
+  const vehicleCostsConfigured =
+    vehicleCostSettings !== undefined &&
+    Number.isFinite(vehicleCostSettings.fuelEfficiencyKmPerLiter) &&
+    vehicleCostSettings.fuelEfficiencyKmPerLiter > 0 &&
+    Number.isFinite(vehicleCostSettings.fuelPricePerLiter) &&
+    vehicleCostSettings.fuelPricePerLiter > 0 &&
+    Number.isFinite(vehicleCostSettings.oilChangeIntervalKm) &&
+    vehicleCostSettings.oilChangeIntervalKm > 0 &&
+    Number.isFinite(vehicleCostSettings.oilPrice) &&
+    vehicleCostSettings.oilPrice > 0;
+  const costs = vehicleCostsConfigured
+    ? calculateVehicleCosts(totalDistanceKm, vehicleCostSettings)
+    : {fuelCost: 0, oilCost: 0, totalVehicleCost: 0};
+  const netFare = fare - costs.totalVehicleCost;
+  const grossRatePerKm = fare / totalDistanceKm;
+  const ratePerKm = netFare / totalDistanceKm;
   const classification =
     ratePerKm < 1.3 ? 'ruim' : ratePerKm < 1.5 ? 'média' : 'boa';
   const backgroundColor =
@@ -90,15 +140,24 @@ export function calculateFareSignal(
 
   return {
     fare,
+    netFare,
     totalDistanceKm,
     totalMinutes: pickup.minutes + destination.minutes,
     ratePerKm,
+    grossRatePerKm,
+    ...costs,
+    vehicleCostsConfigured,
     classification,
     backgroundColor,
     fareLabel: `R$ ${formatNumber(fare)}`,
+    netFareLabel: `R$ ${formatNumber(netFare)}`,
     distanceLabel: `${formatNumber(totalDistanceKm)} km`,
     timeLabel: `${pickup.minutes + destination.minutes} min`,
     rateLabel: `R$ ${formatNumber(ratePerKm)}/km`,
+    grossRateLabel: `R$ ${formatNumber(grossRatePerKm)}/km`,
+    fuelCostLabel: `R$ ${formatNumber(costs.fuelCost)}`,
+    oilCostLabel: `R$ ${formatNumber(costs.oilCost)}`,
+    totalVehicleCostLabel: `R$ ${formatNumber(costs.totalVehicleCost)}`,
     suggestedFareLabel: `R$ ${formatNumber(totalDistanceKm * driverRatePerKm)}`,
   };
 }

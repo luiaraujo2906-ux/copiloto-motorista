@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Animated,
   AppState,
@@ -34,8 +40,10 @@ import {
 } from './src/screen/screenModel';
 import { identifyScreen, ScreenDetection } from './src/screen/screenRegistry';
 import {
+  calculateVehicleCosts,
   calculateFareSignal,
   DEFAULT_DRIVER_RATE_PER_KM,
+  VehicleCostSettings,
 } from './src/screen/fareSignal';
 import {
   odometer,
@@ -74,6 +82,14 @@ function parseAmount(value: string) {
   }
   const amount = Number(normalizedValue);
   return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
+function parseVehicleDistance(value: string) {
+  const trimmedValue = value.trim();
+  const normalizedValue = /^\d{1,3}(?:\.\d{3})+$/.test(trimmedValue)
+    ? trimmedValue.replace(/\./g, '')
+    : trimmedValue;
+  return parseAmount(normalizedValue);
 }
 
 function parsePaymentAmount(value: string) {
@@ -172,6 +188,37 @@ function App() {
     DEFAULT_DRIVER_RATE_PER_KM,
   );
   const driverRatePerKmRef = useRef(DEFAULT_DRIVER_RATE_PER_KM);
+  const [fuelEfficiencyInput, setFuelEfficiencyInput] = useState('');
+  const [fuelPriceInput, setFuelPriceInput] = useState('');
+  const [oilChangeIntervalInput, setOilChangeIntervalInput] = useState('');
+  const [oilPriceInput, setOilPriceInput] = useState('');
+  const vehicleCostSettings = useMemo<VehicleCostSettings | null>(() => {
+    const fuelEfficiencyKmPerLiter = parseAmount(fuelEfficiencyInput);
+    const fuelPricePerLiter = parseAmount(fuelPriceInput);
+    const oilChangeIntervalKm = parseVehicleDistance(oilChangeIntervalInput);
+    const oilPrice = parseAmount(oilPriceInput);
+    if (
+      fuelEfficiencyKmPerLiter === null ||
+      fuelPricePerLiter === null ||
+      oilChangeIntervalKm === null ||
+      oilPrice === null
+    ) {
+      return null;
+    }
+    return {
+      fuelEfficiencyKmPerLiter,
+      fuelPricePerLiter,
+      oilChangeIntervalKm,
+      oilPrice,
+    };
+  }, [
+    fuelEfficiencyInput,
+    fuelPriceInput,
+    oilChangeIntervalInput,
+    oilPriceInput,
+  ]);
+  const vehicleCostSettingsRef = useRef(vehicleCostSettings);
+  vehicleCostSettingsRef.current = vehicleCostSettings;
   const [dailyGoal, setDailyGoal] = useState<number | null>(null);
   const [dailyGoalInput, setDailyGoalInput] = useState('');
   const [dailyGoalBusy, setDailyGoalBusy] = useState(false);
@@ -182,8 +229,6 @@ function App() {
     null,
   );
   const [clockNow, setClockNow] = useState(Date.now());
-  const [fareSignal, setFareSignal] =
-    useState<ReturnType<typeof calculateFareSignal>>(null);
   const paymentPromptOpenRef = useRef(false);
   const paymentQrRequestRef = useRef(0);
   const paymentAmountInputRef =
@@ -224,7 +269,6 @@ function App() {
 
   const syncFareSignal = useCallback(
     (signal: ReturnType<typeof calculateFareSignal>) => {
-      setFareSignal(signal);
       if (!screenMonitor.isAvailable) {
         return;
       }
@@ -420,6 +464,7 @@ function App() {
             ? calculateFareSignal(
                 identified.screenDetection.extractedData,
                 driverRatePerKmRef.current,
+                vehicleCostSettingsRef.current ?? undefined,
               )
             : null;
         syncFareSignal(nextFareSignal);
@@ -447,7 +492,13 @@ function App() {
             ? latestScreen.screenDetection.extractedData
             : null;
         syncFareSignal(
-          extractedData ? calculateFareSignal(extractedData, rate) : null,
+          extractedData
+            ? calculateFareSignal(
+                extractedData,
+                rate,
+                vehicleCostSettingsRef.current ?? undefined,
+              )
+            : null,
         );
       })
       .catch(error => {
@@ -496,6 +547,22 @@ function App() {
     );
     return () => clearInterval(timer);
   }, [odometerStatus.running]);
+
+  useEffect(() => {
+    const extractedData =
+      latestScreenRef.current?.screenDetection?.id === 'ride-offer'
+        ? latestScreenRef.current.screenDetection.extractedData
+        : null;
+    syncFareSignal(
+      extractedData
+        ? calculateFareSignal(
+            extractedData,
+            driverRatePerKmRef.current,
+            vehicleCostSettings ?? undefined,
+          )
+        : null,
+    );
+  }, [syncFareSignal, vehicleCostSettings]);
 
   const openAccessibilitySettings = async () => {
     setBusy(true);
@@ -621,7 +688,11 @@ function App() {
           ? latestScreen.screenDetection.extractedData
           : null;
       const nextFareSignal = extractedData
-        ? calculateFareSignal(extractedData, rate)
+        ? calculateFareSignal(
+            extractedData,
+            rate,
+            vehicleCostSettingsRef.current ?? undefined,
+          )
         : null;
       syncFareSignal(nextFareSignal);
     } catch (error) {
@@ -778,6 +849,13 @@ function App() {
     (odometerStartedAt === null
       ? 0
       : Math.max(0, clockNow - odometerStartedAt));
+  const tripDistanceKm = odometerStatus.distanceMeters / 1000;
+  const tripGrossEstimate = tripDistanceKm * driverRatePerKm;
+  const tripVehicleCosts = vehicleCostSettings
+    ? calculateVehicleCosts(tripDistanceKm, vehicleCostSettings)
+    : null;
+  const tripNetEstimate =
+    tripGrossEstimate - (tripVehicleCosts?.totalVehicleCost ?? 0);
   const selectTab = (tab: AppTab) => {
     const index = appTabs.indexOf(tab);
     setActiveTab(tab);
@@ -838,30 +916,6 @@ function App() {
       >
         <View style={{ width: windowSize.width }}>
           <ScrollView contentContainerStyle={styles.content}>
-            {fareSignal ? (
-              <View
-                style={[
-                  styles.fareSignalCard,
-                  { backgroundColor: fareSignal.backgroundColor },
-                ]}
-              >
-                <Text style={styles.fareSignalTitle}>
-                  FAROL DE VALORES · {fareSignal.classification.toUpperCase()}
-                </Text>
-                <Text style={styles.fareSignalFare}>
-                  {fareSignal.fareLabel}
-                </Text>
-                <Text style={styles.fareSignalDetail}>
-                  {fareSignal.distanceLabel} · {fareSignal.timeLabel}
-                </Text>
-                <Text style={styles.fareSignalDetail}>
-                  {fareSignal.rateLabel}
-                </Text>
-                <Text style={styles.fareSignalSuggestion}>
-                  SUGESTÃO · {fareSignal.suggestedFareLabel}
-                </Text>
-              </View>
-            ) : null}
             <View style={styles.metricsCard}>
               <View style={styles.metricsHeader}>
                 <View>
@@ -1086,19 +1140,35 @@ function App() {
                   </Text>
                 </View>
                 <View style={styles.tripMetric}>
-                  <Text style={styles.metricLabel}>Valor estimado</Text>
+                  <Text style={styles.metricLabel}>Bruto estimado</Text>
                   <Text style={styles.tripMetricValue}>
-                    {formatCurrency(
-                      (odometerStatus.distanceMeters / 1000) * driverRatePerKm,
-                    )}
+                    {formatCurrency(tripGrossEstimate)}
                   </Text>
                   <Text style={styles.mutedText}>
                     {formatCurrency(driverRatePerKm)}/km
                   </Text>
                 </View>
                 <View style={styles.tripMetric}>
-                  <Text style={styles.metricLabel}>Gastos</Text>
-                  <Text style={styles.tripMetricValue}>Em breve</Text>
+                  <Text style={styles.metricLabel}>Gastos do veículo</Text>
+                  <Text style={styles.tripMetricValue}>
+                    {tripVehicleCosts
+                      ? formatCurrency(tripVehicleCosts.totalVehicleCost)
+                      : 'Configure os custos'}
+                  </Text>
+                  {tripVehicleCosts ? (
+                    <Text style={styles.mutedText}>
+                      Gasolina {formatCurrency(tripVehicleCosts.fuelCost)} · Óleo{' '}
+                      {formatCurrency(tripVehicleCosts.oilCost)}
+                    </Text>
+                  ) : null}
+                </View>
+                <View style={styles.tripMetric}>
+                  <Text style={styles.metricLabel}>Líquido estimado</Text>
+                  <Text style={styles.tripMetricValue}>
+                    {vehicleCostSettings
+                      ? formatCurrency(tripNetEstimate)
+                      : 'Configure os custos'}
+                  </Text>
                 </View>
               </View>
               <Text style={styles.body}>
@@ -1253,6 +1323,52 @@ function App() {
                     disabled={driverRateBusy || !driverRateReady}
                     onPress={saveDriverRate}
                   />
+                </View>
+                <View style={styles.card}>
+                  <Text style={styles.cardTitle}>Custos do veículo</Text>
+                  <Text style={styles.body}>
+                    Estes valores estimam gasolina e óleo por quilômetro e são
+                    usados para calcular o líquido da corrida e a nota do farol.
+                  </Text>
+                  <View style={styles.vehicleCostFields}>
+                    <VehicleCostInput
+                      accessibilityLabel="Rendimento do veículo em quilômetros por litro"
+                      label="Rendimento médio"
+                      placeholder="Ex.: 12"
+                      suffix="km/L"
+                      value={fuelEfficiencyInput}
+                      onChangeText={setFuelEfficiencyInput}
+                    />
+                    <VehicleCostInput
+                      accessibilityLabel="Preço médio da gasolina na cidade"
+                      label="Preço médio da gasolina na cidade"
+                      placeholder="Ex.: 5,80"
+                      prefix="R$"
+                      value={fuelPriceInput}
+                      onChangeText={setFuelPriceInput}
+                    />
+                    <VehicleCostInput
+                      accessibilityLabel="Intervalo de troca do óleo em quilômetros"
+                      label="Intervalo de troca do óleo"
+                      placeholder="Ex.: 5.000"
+                      suffix="km"
+                      value={oilChangeIntervalInput}
+                      onChangeText={setOilChangeIntervalInput}
+                    />
+                    <VehicleCostInput
+                      accessibilityLabel="Preço médio do óleo por troca"
+                      label="Preço médio do óleo por troca"
+                      placeholder="Ex.: 180"
+                      prefix="R$"
+                      value={oilPriceInput}
+                      onChangeText={setOilPriceInput}
+                    />
+                  </View>
+                  <Text style={styles.privacyNote}>
+                    {vehicleCostSettings
+                      ? 'Estimativas atualizadas em tempo real. Os dados ficam somente na memória enquanto o app estiver aberto.'
+                      : 'Preencha os quatro campos para incluir os gastos na avaliação. Os dados não são salvos.'}
+                  </Text>
                 </View>
                 <View style={styles.card}>
                   <Text style={styles.cardTitle}>Atalhos de recebimento</Text>
@@ -1810,6 +1926,43 @@ function TabButton({
   );
 }
 
+function VehicleCostInput({
+  accessibilityLabel,
+  label,
+  value,
+  onChangeText,
+  placeholder,
+  prefix,
+  suffix,
+}: {
+  accessibilityLabel: string;
+  label: string;
+  value: string;
+  onChangeText: (value: string) => void;
+  placeholder: string;
+  prefix?: string;
+  suffix?: string;
+}) {
+  return (
+    <View style={styles.vehicleCostField}>
+      <Text style={styles.metricLabel}>{label}</Text>
+      <View style={styles.vehicleCostInputRow}>
+        {prefix ? <Text style={styles.ratePrefix}>{prefix}</Text> : null}
+        <TextInput
+          accessibilityLabel={accessibilityLabel}
+          keyboardType="decimal-pad"
+          onChangeText={onChangeText}
+          placeholder={placeholder}
+          placeholderTextColor={colors.muted}
+          value={value}
+          style={styles.vehicleCostInput}
+        />
+        {suffix ? <Text style={styles.rateSuffix}>{suffix}</Text> : null}
+      </View>
+    </View>
+  );
+}
+
 function SvgIcon({
   name,
   color,
@@ -2101,33 +2254,6 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
     fontWeight: '700',
   },
-  fareSignalCard: {
-    borderRadius: 16,
-    marginBottom: 16,
-    padding: 18,
-  },
-  fareSignalTitle: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  fareSignalFare: {
-    color: '#FFFFFF',
-    fontSize: 26,
-    fontWeight: '700',
-    marginTop: 6,
-  },
-  fareSignalDetail: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    marginTop: 5,
-  },
-  fareSignalSuggestion: {
-    color: '#FFFFFF',
-    fontSize: 17,
-    fontWeight: '700',
-    marginTop: 10,
-  },
   odometerDistance: {
     color: colors.accent,
     fontSize: 36,
@@ -2165,6 +2291,33 @@ const styles = StyleSheet.create({
   rateSuffix: {
     color: colors.muted,
     fontSize: 14,
+  },
+  vehicleCostFields: {
+    gap: 12,
+    marginTop: 14,
+  },
+  vehicleCostField: {
+    gap: 6,
+  },
+  vehicleCostInputRow: {
+    alignItems: 'center',
+    backgroundColor: '#F3F6F5',
+    borderColor: colors.border,
+    borderRadius: 10,
+    borderWidth: 1,
+    flexDirection: 'row',
+    minHeight: 46,
+    paddingHorizontal: 12,
+  },
+  vehicleCostInput: {
+    color: colors.ink,
+    flex: 1,
+    fontSize: 16,
+    fontVariant: ['tabular-nums'],
+    minWidth: 0,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    textAlign: 'right',
   },
   presetInputRow: {
     alignItems: 'center',

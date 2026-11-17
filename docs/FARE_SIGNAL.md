@@ -8,6 +8,8 @@ valor sugerido com base na tarifa configurada. O cartão aparece sobre os apps
 monitorados e permanece visível enquanto a oferta continuar sendo detectada.
 O semáforo à esquerda acende a luz correspondente à classificação, e a distância
 total recebe destaque visual; ícones ajudam a identificar valor, tempo e tarifa.
+Quando os custos do veículo estão configurados, o cartão também mostra os gastos
+estimados de gasolina e óleo e o valor líquido da corrida.
 
 ## Fluxo de implementação
 
@@ -19,12 +21,14 @@ total recebe destaque visual; ícones ajudam a identificar valor, tempo e tarifa
    textos duplicados por sobreposição das áreas. `screenRegistry.ts` reconhece
    a oferta quando encontra categoria (`Moto` ou `Carro`), valor da corrida,
    trecho de embarque e trecho até o destino.
-3. `App.tsx` passa os campos extraídos e a tarifa configurada para
-   `calculateFareSignal` em `src/screen/fareSignal.ts`. Quando o resultado é
-   válido, o app atualiza o cartão sobreposto pelo módulo nativo; quando a
-   observação deixa de ser uma oferta calculável, solicita a remoção. A tarifa
-   desejada pode ser alterada na seção **Tarifa por quilômetro** e é salva pelo
-   módulo nativo nas preferências privadas do app.
+3. `App.tsx` passa os campos extraídos, a tarifa desejada e, quando preenchidos,
+   os custos temporários do veículo para `calculateFareSignal` em
+   `src/screen/fareSignal.ts`. Quando o resultado é válido, o app atualiza o
+   cartão sobreposto pelo módulo nativo; quando a observação deixa de ser uma
+   oferta calculável, solicita a remoção. A tarifa desejada pode ser alterada na
+   seção **Tarifa por quilômetro** e é salva pelo módulo nativo nas preferências
+   privadas do app. Os dados de custos são mantidos apenas em memória e não são
+   persistidos.
 4. `ScreenMonitorModule.kt` encaminha a chamada para
    `AccessibilityScreenService.kt`, que desenha uma janela
    `TYPE_ACCESSIBILITY_OVERLAY` não focalizável e não tocável. A janela não tem
@@ -44,7 +48,19 @@ tarifa (R$/km)       = valor da corrida (R$) / distância total (km)
 valor sugerido (R$)  = distância total (km) * tarifa desejada (R$/km)
 ```
 
-A classificação usa o resultado sem arredondar:
+Com os quatro dados de custos preenchidos:
+
+```text
+gasto com gasolina (R$) = distância total (km) / rendimento (km/L) * preço (R$/L)
+gasto com óleo (R$)     = distância total (km) / intervalo de troca (km) * preço por troca (R$)
+valor líquido (R$)      = valor da corrida - gasto com gasolina - gasto com óleo
+tarifa líquida (R$/km)  = valor líquido / distância total
+```
+
+O odômetro usa as mesmas fórmulas e atualiza os valores durante o percurso. A
+classificação do farol usa a tarifa líquida quando os quatro custos são válidos;
+sem eles, mantém a classificação bruta e sinaliza que a configuração está
+pendente. A classificação usa o resultado sem arredondar:
 
 | Tarifa calculada | Classificação | Fundo |
 | --- | --- | --- |
@@ -52,10 +68,11 @@ A classificação usa o resultado sem arredondar:
 | de R$ 1,30/km até menos de R$ 1,50/km | Média | Amarelo (`#F9A825`) |
 | R$ 1,50/km ou mais | Boa | Verde (`#2E7D32`) |
 
-O valor exibido e os totais são formatados com duas casas decimais. O tempo
-total é exibido em minutos inteiros. O cálculo é uma relação bruta entre valor
-da oferta e distância estimada; não desconta combustível, manutenção, pedágios,
-tempo parado, comissão, impostos ou deslocamentos após o destino.
+Valores e totais são formatados com duas casas decimais. O tempo total é exibido
+em minutos inteiros. O valor sugerido continua sendo calculado pela tarifa
+desejada e distância total; o valor líquido desconta apenas gasolina e óleo.
+Manutenção adicional, pedágios, tempo parado, comissão, impostos e
+deslocamentos após o destino não são considerados.
 
 ## Constantes e pontos ajustáveis
 
@@ -65,6 +82,7 @@ tempo parado, comissão, impostos ou deslocamentos após o destino.
 | Limite de nós de acessibilidade | `AccessibilityScreenService.kt`, `maxNodes` | `500` | Limita a quantidade de nós visitados por análise. |
 | Limites de classificação | `src/screen/fareSignal.ts`, classificação em `calculateFareSignal` | `1.3` e `1.5` R$/km | Altera as fronteiras entre ruim, média e boa. Atualize também os testes em `fareSignal.test.ts`. |
 | Tarifa desejada pelo motorista | App: seção **Tarifa por quilômetro**; persistência em `ScreenMonitorModule.kt` | `1,50` R$/km | Determina o valor sugerido (`distância total * tarifa desejada`). Aceita valores maiores que zero até R$ 1.000,00/km; fica salva nas preferências privadas do Android. |
+| Custos do veículo | App: seção **Custos do veículo** | Sem valores iniciais | Rendimento (km/L), preço por litro, intervalo de troca (km) e preço por troca determinam os descontos de gasolina e óleo. Os campos são temporários e não são salvos. |
 | Duração do farol | Observações do app e serviço de acessibilidade | Enquanto a oferta for detectada | O cartão é atualizado enquanto houver oferta calculável e ocultado quando ela deixa de ser identificada ou sai do primeiro plano. |
 | Cores | `src/screen/fareSignal.ts`, `backgroundColor` | vermelho `#C62828`, amarelo `#F9A825`, verde `#2E7D32` | Cor retornada pelo cálculo e aplicada ao cartão sobreposto. |
 | Formatos de extração | `src/screen/screenRegistry.ts`, definição `ride-offer` | moeda `R$`, tempo `min`, distância `m`/`km` | Determina quais textos formam uma oferta e quais dois trechos são usados. |
@@ -90,10 +108,10 @@ tempo parado, comissão, impostos ou deslocamentos após o destino.
   valor, distância e classe; por exemplo, interpretar metros como quilômetros
   altera bastante o resultado. Valores ausentes, inválidos, não positivos ou
   distância total zero são rejeitados em vez de gerar classificação.
-- **Estimativa simplificada:** tarifa por quilômetro não representa lucro nem
-  remuneração por hora. O tempo é apenas mostrado; não participa da classe.
-  Custos, trânsito, espera, retorno vazio, bônus e tarifas dinâmicas não são
-  considerados.
+- **Estimativa simplificada:** a tarifa líquida por quilômetro não representa
+  lucro nem remuneração por hora. O tempo é apenas mostrado; não participa da
+  classe. Os custos dependem dos valores informados pelo motorista e não incluem
+  trânsito, espera, retorno vazio, bônus, tarifas dinâmicas ou outros gastos.
 - **Tarifa desejada:** o valor sugerido depende da tarifa informada pelo
   motorista; ela não é inferida do app nem validada contra custos reais. Uma
   configuração muito baixa ou alta produz um valor sugerido igualmente
@@ -107,7 +125,8 @@ tempo parado, comissão, impostos ou deslocamentos após o destino.
 
 ## Testes
 
-`src/screen/fareSignal.test.ts` valida a soma de distância e tempo, os três
-limiares da tarifa, a conversão de metros e valores monetários e a rejeição de
-distâncias sem unidade. Mudanças nas expressões de extração devem manter também
-os testes de `src/screen/screenRegistry.test.ts`.
+`src/screen/fareSignal.test.ts` valida a soma de distância e tempo, o desconto
+proporcional de gasolina e óleo, a classificação líquida, os três limiares da
+tarifa, a conversão de metros e valores monetários e a rejeição de distâncias
+sem unidade. Mudanças nas expressões de extração devem manter também os testes
+de `src/screen/screenRegistry.test.ts`.
