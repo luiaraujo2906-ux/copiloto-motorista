@@ -3,15 +3,25 @@ package com.copiloto
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityService.ScreenshotResult
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.WritableArray
 import com.facebook.react.bridge.WritableMap
@@ -27,11 +37,13 @@ import java.util.concurrent.Executor
 class AccessibilityScreenService : AccessibilityService() {
   private val handler = Handler(Looper.getMainLooper())
   private val mainExecutor: Executor = Executor { command -> handler.post(command) }
+  private val windowManager by lazy { getSystemService(WindowManager::class.java) }
   private val maxNodes = 500
   private var analysisSequence = 0L
   private var pendingAnalysis: Runnable? = null
   private var recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
   private var lastFingerprint: String? = null
+  private var fareSignalView: FrameLayout? = null
 
   override fun onServiceConnected() {
     super.onServiceConnected()
@@ -47,12 +59,18 @@ class AccessibilityScreenService : AccessibilityService() {
     if (event == null || !isRelevantEvent(event.eventType)) return
 
     if (!ScreenMonitorSettings.isMonitoring(this)) {
+      hideFareSignal()
       lastFingerprint = null
       return
     }
     val eventPackage = event.packageName?.toString()
     if (eventPackage == null || !TargetAppPackages.contains(eventPackage)) {
       if (eventPackage == packageName) {
+        val foregroundPackage = rootInActiveWindow?.packageName?.toString()
+        if (foregroundPackage == null || !TargetAppPackages.contains(foregroundPackage)) {
+          hideFareSignal()
+          lastFingerprint = null
+        }
         return
       }
 
@@ -64,6 +82,7 @@ class AccessibilityScreenService : AccessibilityService() {
       analysisSequence += 1
       pendingAnalysis?.let(handler::removeCallbacks)
       pendingAnalysis = null
+      hideFareSignal()
       lastFingerprint = null
       return
     }
@@ -78,7 +97,329 @@ class AccessibilityScreenService : AccessibilityService() {
     handler.postDelayed(pendingAnalysis!!, SCREEN_SETTLE_DELAY_MILLIS)
   }
 
-  override fun onInterrupt() = Unit
+  fun showFareSignal(
+    fare: String,
+    distance: String,
+    time: String,
+    rate: String,
+    suggestedFare: String,
+    classification: String,
+    backgroundColor: String,
+    onComplete: (Exception?) -> Unit,
+  ) {
+    handler.post {
+      try {
+        val foregroundPackage = rootInActiveWindow?.packageName?.toString()
+        if (
+          !ScreenMonitorSettings.isMonitoring(this) ||
+          foregroundPackage == null ||
+          !TargetAppPackages.contains(foregroundPackage)
+        ) {
+          removeFareSignalView()
+          onComplete(null)
+          return@post
+        }
+        removeFareSignalView()
+
+        val card = LinearLayout(this).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+          setPadding(dp(12), dp(12), dp(12), dp(12))
+          background = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), Color.parseColor("#E5EBE7"))
+          }
+          elevation = dp(10).toFloat()
+        }
+        val signalColor = Color.parseColor(backgroundColor)
+        val signalTextColor = if (classification == "média") {
+          Color.parseColor("#875B00")
+        } else {
+          signalColor
+        }
+        val badgeColor = when (classification) {
+          "ruim" -> Color.parseColor("#FCE9E8")
+          "média" -> Color.parseColor("#FFF3D6")
+          else -> Color.parseColor("#E5F4EB")
+        }
+
+        card.addView(
+          trafficLight(classification, signalColor),
+          LinearLayout.LayoutParams(
+            dp(36),
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+          ).apply {
+            marginEnd = dp(12)
+          },
+        )
+        val offerDetails = LinearLayout(this).apply {
+          orientation = LinearLayout.VERTICAL
+        }
+        card.addView(
+          offerDetails,
+          LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f,
+          ),
+        )
+
+        val heading = LinearLayout(this).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+        }
+        heading.addView(
+          signalText("FAROL DE VALORES", 10f, true, Color.parseColor("#65716B")).apply {
+            letterSpacing = 0.08f
+          },
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        heading.addView(
+          signalText(classification.uppercase(), 9f, true, signalTextColor).apply {
+            letterSpacing = 0.06f
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            background = GradientDrawable().apply {
+              setColor(badgeColor)
+              cornerRadius = dp(10).toFloat()
+            }
+          },
+        )
+        offerDetails.addView(heading)
+
+        val distanceRow = LinearLayout(this).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+          setPadding(0, dp(7), 0, 0)
+        }
+        distanceRow.addView(
+          signalIcon(R.drawable.ic_fare_distance, signalColor),
+          LinearLayout.LayoutParams(dp(21), dp(21)).apply {
+            marginEnd = dp(7)
+          },
+        )
+        val distanceCopy = LinearLayout(this).apply {
+          orientation = LinearLayout.VERTICAL
+          addView(
+            signalText(
+              "DISTÂNCIA TOTAL",
+              9f,
+              true,
+              Color.parseColor("#758079"),
+            ).apply {
+              letterSpacing = 0.08f
+            },
+          )
+          addView(
+            signalText(distance, 26f, true, Color.parseColor("#17231D")).apply {
+              includeFontPadding = false
+              setPadding(0, dp(1), 0, 0)
+            },
+          )
+        }
+        distanceRow.addView(
+          distanceCopy,
+          LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f,
+          ),
+        )
+        offerDetails.addView(distanceRow)
+
+        val metrics = LinearLayout(this).apply {
+          orientation = LinearLayout.HORIZONTAL
+          setPadding(0, dp(9), 0, 0)
+        }
+        listOf(
+          Triple(R.drawable.ic_fare_money, "VALOR", fare),
+          Triple(R.drawable.ic_fare_time, "TEMPO", time),
+          Triple(R.drawable.ic_fare_money, "POR KM", rate),
+        ).forEachIndexed { index, (icon, label, value) ->
+          metrics.addView(
+            signalMetric(icon, label, value),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+              if (index < 2) marginEnd = dp(4)
+            },
+          )
+        }
+        offerDetails.addView(metrics)
+
+        val suggestion = LinearLayout(this).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+          setPadding(dp(9), dp(7), dp(9), dp(7))
+          background = GradientDrawable().apply {
+            setColor(Color.parseColor("#EDF6F0"))
+            cornerRadius = dp(10).toFloat()
+          }
+        }
+        suggestion.addView(
+          signalIcon(R.drawable.ic_fare_spark, Color.parseColor("#146B56")),
+          LinearLayout.LayoutParams(dp(16), dp(16)).apply {
+            marginEnd = dp(6)
+          },
+        )
+        suggestion.addView(
+          signalText("SUGERIDO", 9f, true, Color.parseColor("#52645A")).apply {
+            letterSpacing = 0.06f
+          },
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        suggestion.addView(
+          signalText(suggestedFare, 17f, true, Color.parseColor("#146B56")).apply {
+            includeFontPadding = false
+          },
+        )
+        offerDetails.addView(
+          suggestion,
+          LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+          ).apply {
+            topMargin = dp(10)
+          },
+        )
+
+        val overlay = FrameLayout(this).apply {
+          setPadding(dp(12), dp(8), dp(12), dp(8))
+          addView(
+            card,
+            FrameLayout.LayoutParams(
+              FrameLayout.LayoutParams.MATCH_PARENT,
+              FrameLayout.LayoutParams.WRAP_CONTENT,
+            ),
+          )
+        }
+        val layoutParams = WindowManager.LayoutParams(
+          WindowManager.LayoutParams.MATCH_PARENT,
+          WindowManager.LayoutParams.WRAP_CONTENT,
+          WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+          android.graphics.PixelFormat.TRANSLUCENT,
+        ).apply {
+          gravity = Gravity.TOP
+          y = dp(24)
+        }
+        windowManager.addView(overlay, layoutParams)
+        fareSignalView = overlay
+        onComplete(null)
+      } catch (error: Exception) {
+        removeFareSignalView()
+        onComplete(error)
+      }
+    }
+  }
+
+  fun hideFareSignal() {
+    handler.post { removeFareSignalView() }
+  }
+
+  private fun trafficLight(classification: String, activeColor: Int) =
+    LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      gravity = Gravity.CENTER
+      setPadding(dp(8), dp(8), dp(8), dp(8))
+      background = GradientDrawable().apply {
+        setColor(Color.parseColor("#202925"))
+        cornerRadius = dp(18).toFloat()
+      }
+
+      val activeIndex = when (classification) {
+        "ruim" -> 0
+        "média" -> 1
+        else -> 2
+      }
+      val inactiveColor = Color.parseColor("#424A46")
+      repeat(3) { index ->
+        val active = index == activeIndex
+        addView(
+          View(this@AccessibilityScreenService).apply {
+            background = GradientDrawable().apply {
+              shape = GradientDrawable.OVAL
+              setColor(if (active) activeColor else inactiveColor)
+              if (active) {
+                setStroke(dp(1), Color.argb(100, 255, 255, 255))
+              }
+            }
+            if (active) {
+              elevation = dp(4).toFloat()
+            }
+          },
+          LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+            topMargin = dp(3)
+            bottomMargin = dp(3)
+          },
+        )
+      }
+    }
+
+  private fun signalIcon(resourceId: Int, tint: Int) =
+    ImageView(this).apply {
+      setImageResource(resourceId)
+      setColorFilter(tint)
+      scaleType = ImageView.ScaleType.FIT_CENTER
+    }
+
+  private fun signalMetric(icon: Int, label: String, value: String) =
+    LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      val heading = LinearLayout(this@AccessibilityScreenService).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(
+          signalIcon(icon, Color.parseColor("#7A857F")),
+          LinearLayout.LayoutParams(dp(13), dp(13)).apply {
+            marginEnd = dp(3)
+          },
+        )
+        addView(
+          signalText(label, 8f, true, Color.parseColor("#7A857F")).apply {
+            letterSpacing = 0.02f
+          },
+        )
+      }
+      addView(heading)
+      addView(
+        signalText(value, 11f, true, Color.parseColor("#26332C")).apply {
+          includeFontPadding = false
+          setPadding(0, dp(3), 0, 0)
+          maxLines = 1
+        },
+      )
+    }
+
+  private fun signalText(
+    text: String,
+    size: Float,
+    bold: Boolean = false,
+    color: Int = Color.WHITE,
+  ) =
+    TextView(this).apply {
+      this.text = text
+      setTextColor(color)
+      textSize = size
+      if (bold) setTypeface(typeface, Typeface.BOLD)
+      setPadding(0, dp(2), 0, dp(2))
+    }
+
+  private fun removeFareSignalView() {
+    fareSignalView?.let { view ->
+      if (view.isAttachedToWindow) {
+        windowManager.removeView(view)
+      }
+    }
+    fareSignalView = null
+  }
+
+  private fun dp(value: Int): Int =
+    (value * resources.displayMetrics.density).toInt()
+
+  override fun onInterrupt() {
+    hideFareSignal()
+  }
 
   private fun isRelevantEvent(eventType: Int): Boolean =
     eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
@@ -312,6 +653,7 @@ class AccessibilityScreenService : AccessibilityService() {
 
   override fun onDestroy() {
     pendingAnalysis?.let(handler::removeCallbacks)
+    removeFareSignalView()
     if (currentService === this) currentService = null
     recognizer.close()
     super.onDestroy()
@@ -358,7 +700,6 @@ class AccessibilityScreenService : AccessibilityService() {
 
   companion object {
     private const val SCREEN_SETTLE_DELAY_MILLIS = 800L
-    private const val FARE_SIGNAL_DURATION_MILLIS = 10_000L
 
     @Volatile
     var currentService: AccessibilityScreenService? = null

@@ -4,8 +4,10 @@ O farol de valores estima a tarifa bruta por quilômetro de uma oferta de
 corrida. Quando a tela identificada como `ride-offer` contém os dados
 necessários, o painel do Copiloto exibe um cartão colorido com valor da corrida,
 distância total, tempo total, tarifa por quilômetro e classificação, além do
-valor sugerido com base na tarifa configurada. O cartão aparece somente dentro
-do app; nenhuma janela é desenhada sobre o aplicativo de corrida.
+valor sugerido com base na tarifa configurada. O cartão aparece sobre os apps
+monitorados e permanece visível enquanto a oferta continuar sendo detectada.
+O semáforo à esquerda acende a luz correspondente à classificação, e a distância
+total recebe destaque visual; ícones ajudam a identificar valor, tempo e tarifa.
 
 ## Fluxo de implementação
 
@@ -18,11 +20,17 @@ do app; nenhuma janela é desenhada sobre o aplicativo de corrida.
    a oferta quando encontra categoria (`Moto` ou `Carro`), valor da corrida,
    trecho de embarque e trecho até o destino.
 3. `App.tsx` passa os campos extraídos e a tarifa configurada para
-   `calculateFareSignal` em `src/screen/fareSignal.ts` e mantém o resultado no
-   estado da interface. Quando a tela deixa de ser uma oferta calculável, o
-   cartão é removido do painel. A tarifa desejada pode ser alterada na seção
-   **Tarifa por quilômetro** e é salva pelo módulo nativo nas preferências
-   privadas do app.
+   `calculateFareSignal` em `src/screen/fareSignal.ts`. Quando o resultado é
+   válido, o app atualiza o cartão sobreposto pelo módulo nativo; quando a
+   observação deixa de ser uma oferta calculável, solicita a remoção. A tarifa
+   desejada pode ser alterada na seção **Tarifa por quilômetro** e é salva pelo
+   módulo nativo nas preferências privadas do app.
+4. `ScreenMonitorModule.kt` encaminha a chamada para
+   `AccessibilityScreenService.kt`, que desenha uma janela
+   `TYPE_ACCESSIBILITY_OVERLAY` não focalizável e não tocável. A janela não tem
+   temporizador: permanece enquanto a oferta for detectada e é removida quando
+   a tela muda, o monitoramento é pausado, outro app passa ao primeiro plano ou
+   o serviço é interrompido.
 
 ## Cálculo e classificação
 
@@ -57,7 +65,8 @@ tempo parado, comissão, impostos ou deslocamentos após o destino.
 | Limite de nós de acessibilidade | `AccessibilityScreenService.kt`, `maxNodes` | `500` | Limita a quantidade de nós visitados por análise. |
 | Limites de classificação | `src/screen/fareSignal.ts`, classificação em `calculateFareSignal` | `1.3` e `1.5` R$/km | Altera as fronteiras entre ruim, média e boa. Atualize também os testes em `fareSignal.test.ts`. |
 | Tarifa desejada pelo motorista | App: seção **Tarifa por quilômetro**; persistência em `ScreenMonitorModule.kt` | `1,50` R$/km | Determina o valor sugerido (`distância total * tarifa desejada`). Aceita valores maiores que zero até R$ 1.000,00/km; fica salva nas preferências privadas do Android. |
-| Cores | `src/screen/fareSignal.ts`, `backgroundColor` | vermelho `#C62828`, amarelo `#F9A825`, verde `#2E7D32` | Cor retornada pelo cálculo e aplicada ao cartão no app. |
+| Duração do farol | Observações do app e serviço de acessibilidade | Enquanto a oferta for detectada | O cartão é atualizado enquanto houver oferta calculável e ocultado quando ela deixa de ser identificada ou sai do primeiro plano. |
+| Cores | `src/screen/fareSignal.ts`, `backgroundColor` | vermelho `#C62828`, amarelo `#F9A825`, verde `#2E7D32` | Cor retornada pelo cálculo e aplicada ao cartão sobreposto. |
 | Formatos de extração | `src/screen/screenRegistry.ts`, definição `ride-offer` | moeda `R$`, tempo `min`, distância `m`/`km` | Determina quais textos formam uma oferta e quais dois trechos são usados. |
 | Apps monitorados | `TargetAppPackages.kt` | lista de pacotes configurada no código | Pacotes fora da lista não são analisados. |
 
@@ -90,8 +99,9 @@ tempo parado, comissão, impostos ou deslocamentos após o destino.
   configuração muito baixa ou alta produz um valor sugerido igualmente
   inadequado. O limite de entrada de R$ 1.000,00/km apenas evita valores
   absurdos por erro de digitação.
-- **Exibição:** o cartão é parte da interface do Copiloto e não fica visível
-  sobre outros apps. Abra o Copiloto para consultar o resultado reconhecido.
+- **Exibição:** o cartão depende do serviço de acessibilidade estar conectado
+  e da oferta continuar no primeiro plano. Abra o Copiloto para conferir a
+  captura e a classificação quando o cartão não puder ser calculado.
 - **Plataforma:** a captura e o cálculo dependem do serviço de acessibilidade
   habilitado e do Android. O farol não está disponível no iOS.
 

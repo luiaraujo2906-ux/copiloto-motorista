@@ -1,12 +1,6 @@
-import {
-  NativeEventEmitter,
-  NativeModules,
-  Platform,
-} from 'react-native';
-import {
-  ScreenElement,
-  ScreenObservation,
-} from '../screen/screenModel';
+import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
+import type { FareSignal } from '../screen/fareSignal';
+import { ScreenElement, ScreenObservation } from '../screen/screenModel';
 
 export type ScreenMonitorStatus = {
   accessibilityEnabled: boolean;
@@ -33,11 +27,22 @@ interface ScreenMonitorNativeModule {
   setMonitoring(enabled: boolean): Promise<void>;
   getFareRatePerKm(): Promise<number>;
   setFareRatePerKm(rate: number): Promise<void>;
+  showFareSignal(
+    fare: string,
+    distance: string,
+    time: string,
+    rate: string,
+    suggestedFare: string,
+    classification: string,
+    backgroundColor: string,
+  ): Promise<void>;
+  hideFareSignal(): Promise<void>;
+  getDailyGoal(): Promise<number | null>;
+  setDailyGoal(goal: number | null): Promise<void>;
   bringToForeground(): Promise<void>;
   generatePixQr(amount: number, includeAmount: boolean): Promise<string>;
   recordPayment(amount: number): Promise<PaymentRecord>;
   getPaymentData(): Promise<PaymentData>;
-  showDatePicker(initialDate: string): Promise<string | null>;
   setPaymentPresets(values: number[]): Promise<void>;
   setPixConfig(key: string, name: string, city: string): Promise<void>;
   deletePayment(timestamp: number): Promise<void>;
@@ -46,9 +51,7 @@ interface ScreenMonitorNativeModule {
 }
 
 const nativeModule: ScreenMonitorNativeModule | null =
-  Platform.OS === 'android'
-    ? NativeModules.ScreenMonitor ?? null
-    : null;
+  Platform.OS === 'android' ? NativeModules.ScreenMonitor ?? null : null;
 
 function isScreenObservation(value: object): value is ScreenObservation {
   const observation = value as Partial<ScreenObservation>;
@@ -136,6 +139,50 @@ export const screenMonitor = {
     return nativeModule.setFareRatePerKm(rate);
   },
 
+  showFareSignal(signal: FareSignal): Promise<void> {
+    if (!nativeModule) {
+      return Promise.reject(
+        new Error('Fare signal overlay is available only in the Android app.'),
+      );
+    }
+    return nativeModule.showFareSignal(
+      signal.fareLabel,
+      signal.distanceLabel,
+      signal.timeLabel,
+      signal.rateLabel,
+      signal.suggestedFareLabel,
+      signal.classification,
+      signal.backgroundColor,
+    );
+  },
+
+  hideFareSignal(): Promise<void> {
+    if (!nativeModule) {
+      return Promise.reject(
+        new Error('Fare signal overlay is available only in the Android app.'),
+      );
+    }
+    return nativeModule.hideFareSignal();
+  },
+
+  getDailyGoal(): Promise<number | null> {
+    if (!nativeModule) {
+      return Promise.reject(
+        new Error('Daily earnings goal is available only in the Android app.'),
+      );
+    }
+    return nativeModule.getDailyGoal();
+  },
+
+  setDailyGoal(goal: number | null): Promise<void> {
+    if (!nativeModule) {
+      return Promise.reject(
+        new Error('Daily earnings goal is available only in the Android app.'),
+      );
+    }
+    return nativeModule.setDailyGoal(goal);
+  },
+
   bringToForeground(): Promise<void> {
     if (!nativeModule) {
       return Promise.reject(
@@ -170,15 +217,6 @@ export const screenMonitor = {
       );
     }
     return nativeModule.getPaymentData();
-  },
-
-  showDatePicker(initialDate: string): Promise<string | null> {
-    if (!nativeModule) {
-      return Promise.reject(
-        new Error('Date selection is available only in the Android app.'),
-      );
-    }
-    return nativeModule.showDatePicker(initialDate);
   },
 
   setPaymentPresets(values: number[]): Promise<void> {
@@ -225,7 +263,7 @@ export const screenMonitor = {
           'timestamp' in event &&
           typeof event.timestamp === 'number'
         ) {
-          listener({amount: event.amount, timestamp: event.timestamp});
+          listener({ amount: event.amount, timestamp: event.timestamp });
         }
       },
     );

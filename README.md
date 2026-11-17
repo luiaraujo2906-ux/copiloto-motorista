@@ -53,16 +53,16 @@ tela sem mudanças.
 
 ## Detecção de movimento
 
-Na tela inicial, **Iniciar detecção de movimento** habilita a identificação do
-estado sem exibir velocidade. O limiar está temporariamente em **1 km/h** para
-testar caminhando; para uso real, configure **20 km/h**. Detalhes do fluxo,
+Na aba **Odômetro**, **Iniciar detecção de movimento** habilita a identificação
+do estado sem exibir velocidade. O limiar está temporariamente em **1 km/h**
+para testar caminhando; para uso real, configure **20 km/h**. Detalhes do fluxo,
 recursos Android, filtragem, permissões, constantes e instruções de teste estão
 na [documentação do detector](./docs/MOVEMENT_DETECTOR.md).
 
-O painel Android também oferece um odômetro GPS de teste com ações para
-iniciar, parar e limpar a distância. O valor é atualizado em quilômetros e a
-filtragem descarta posições imprecisas e saltos improváveis. A distância ainda
-não é persistida nem associada às telas reconhecidas.
+O odômetro apresenta distância e resumo em tempo real da corrida: tempo,
+estimativa de valor usando a tarifa configurada e gastos (disponíveis em uma
+implementação futura). A distância ainda não é persistida nem associada às
+telas reconhecidas.
 
 ## Captura e modelo de dados
 
@@ -111,12 +111,17 @@ não é persistida nem associada às telas reconhecidas.
   sem registrar. O teclado permanece no contexto normal do app. Nas abas
   **Configurações** e **Histórico**, é possível configurar a chave, o nome e a
   cidade Pix, gerenciar os atalhos, abrir a tela para um pagamento manual e
-  filtrar pagamentos por intervalo de datas. O filtro inicia no dia atual e
-  permite escolher as datas em um calendário; o total acompanha os pagamentos
-  exibidos. O BR Code gerado remove máscaras de chaves numéricas e normaliza
+  filtrar corridas por intervalo de datas. O filtro inicia no dia atual e
+  permite escolher as datas em um calendário; o total acompanha as corridas
+  exibidas. As abas **Início**, **Histórico**, **Odômetro** e **Configurações**
+  podem ser acessadas por toque ou deslize. A tela inicial mostra ganhos de hoje,
+  meta (se configurada) e tarifa, com opção para ocultar os valores. A meta
+  diária é definida em **Configurações**. O BR Code gerado remove máscaras de
+  chaves numéricas e normaliza
   nome/cidade para texto sem acentos. O app não inicia uma transferência.
-- Ao reconhecer uma oferta, o farol de valores aparece no painel do próprio
-  app: o valor da corrida dividido pela distância total
+- Ao reconhecer uma oferta, o farol de valores aparece sobre o app de corrida e
+  permanece até a oferta deixar de ser detectada: o valor da corrida dividido
+  pela distância total
   (embarque + destino), junto com distância e tempo totais. Abaixo de
   R$ 1,30/km é ruim (vermelho), de R$ 1,30/km até menos de R$ 1,50/km é média
   (amarelo) e a partir de R$ 1,50/km é boa (verde). A tarifa desejada do motorista é

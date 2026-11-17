@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
   AppState,
@@ -16,7 +16,8 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import {SafeAreaView} from 'react-native-safe-area-context';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import Svg, { Circle, Path } from 'react-native-svg';
 import {
   PaymentRecord,
   screenMonitor,
@@ -31,7 +32,7 @@ import {
   ScreenObservation,
   normalizeScreen,
 } from './src/screen/screenModel';
-import {identifyScreen, ScreenDetection} from './src/screen/screenRegistry';
+import { identifyScreen, ScreenDetection } from './src/screen/screenRegistry';
 import {
   calculateFareSignal,
   DEFAULT_DRIVER_RATE_PER_KM,
@@ -47,7 +48,15 @@ type IdentifiedScreen = NormalizedScreen & {
   screenDetection: ScreenDetection | null;
 };
 
-type AppTab = 'settings' | 'feedback';
+type AppTab = 'home' | 'history' | 'odometer' | 'settings';
+
+const appTabs: AppTab[] = ['home', 'history', 'odometer', 'settings'];
+const appTabLabels: Record<AppTab, string> = {
+  home: 'Início',
+  history: 'Histórico',
+  odometer: 'Odômetro',
+  settings: 'Configurações',
+};
 
 const defaultPaymentPresets = [6, 10, 15];
 
@@ -89,7 +98,9 @@ function mergePaymentRecords(
   second: PaymentRecord[],
 ): PaymentRecord[] {
   const records = new Map<number, PaymentRecord>();
-  [...first, ...second].forEach(record => records.set(record.timestamp, record));
+  [...first, ...second].forEach(record =>
+    records.set(record.timestamp, record),
+  );
   return [...records.values()].sort(
     (left, right) => right.timestamp - left.timestamp,
   );
@@ -100,16 +111,17 @@ function App() {
   const [statusError, setStatusError] = useState<string | null>(null);
   const latestScreenRef = useRef<IdentifiedScreen | null>(null);
   const previousScreenIdRef = useRef<string | null>(null);
-  const [activeTab, setActiveTab] = useState<AppTab>('feedback');
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const pagesRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const [paymentPresets, setPaymentPresets] = useState(defaultPaymentPresets);
   const [paymentPresetInput, setPaymentPresetInput] = useState('');
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [paymentPromptVisible, setPaymentPromptVisible] = useState(false);
   const [paymentSuggestedFare, setPaymentSuggestedFare] = useState('');
   const [paymentAmountInput, setPaymentAmountInput] = useState('');
-  const [paymentCurrentAmount, setPaymentCurrentAmount] = useState<number | null>(
-    null,
-  );
+  const [paymentCurrentAmount, setPaymentCurrentAmount] = useState<
+    number | null
+  >(null);
   const [paymentEntryVisible, setPaymentEntryVisible] = useState(false);
   const [paymentQr, setPaymentQr] = useState<string | null>(null);
   const [paymentQrError, setPaymentQrError] = useState<string | null>(null);
@@ -125,6 +137,10 @@ function App() {
   const [paymentEndDate, setPaymentEndDate] = useState(() =>
     getLocalDateValue(new Date()),
   );
+  const [datePickerField, setDatePickerField] = useState<
+    'start' | 'end' | null
+  >(null);
+  const [calendarMonth, setCalendarMonth] = useState(() => new Date());
   const [pixKeyInput, setPixKeyInput] = useState('');
   const [pixNameInput, setPixNameInput] = useState('');
   const [pixCityInput, setPixCityInput] = useState('SAO PAULO');
@@ -152,10 +168,22 @@ function App() {
   const [driverRateBusy, setDriverRateBusy] = useState(false);
   const [driverRateReady, setDriverRateReady] = useState(false);
   const [driverRateError, setDriverRateError] = useState<string | null>(null);
+  const [driverRatePerKm, setDriverRatePerKm] = useState(
+    DEFAULT_DRIVER_RATE_PER_KM,
+  );
   const driverRatePerKmRef = useRef(DEFAULT_DRIVER_RATE_PER_KM);
-  const [fareSignal, setFareSignal] = useState<
-    ReturnType<typeof calculateFareSignal>
-  >(null);
+  const [dailyGoal, setDailyGoal] = useState<number | null>(null);
+  const [dailyGoalInput, setDailyGoalInput] = useState('');
+  const [dailyGoalBusy, setDailyGoalBusy] = useState(false);
+  const [dailyGoalError, setDailyGoalError] = useState<string | null>(null);
+  const [valuesVisible, setValuesVisible] = useState(true);
+  const [odometerElapsedMs, setOdometerElapsedMs] = useState(0);
+  const [odometerStartedAt, setOdometerStartedAt] = useState<number | null>(
+    null,
+  );
+  const [clockNow, setClockNow] = useState(Date.now());
+  const [fareSignal, setFareSignal] =
+    useState<ReturnType<typeof calculateFareSignal>>(null);
   const paymentPromptOpenRef = useRef(false);
   const paymentQrRequestRef = useRef(0);
   const paymentAmountInputRef =
@@ -165,7 +193,7 @@ function App() {
   const [streamState, setStreamState] = useState<{
     state: MonitorStreamState;
     message?: string;
-  }>({state: 'disabled'});
+  }>({ state: 'disabled' });
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -193,6 +221,21 @@ function App() {
       setPaymentDataError(getErrorMessage(error));
     }
   }, []);
+
+  const syncFareSignal = useCallback(
+    (signal: ReturnType<typeof calculateFareSignal>) => {
+      setFareSignal(signal);
+      if (!screenMonitor.isAvailable) {
+        return;
+      }
+
+      const request = signal
+        ? screenMonitor.showFareSignal(signal)
+        : screenMonitor.hideFareSignal();
+      request.catch(error => setStatusError(getErrorMessage(error)));
+    },
+    [],
+  );
 
   const loadPaymentQr = useCallback(async (amount: number | null) => {
     const requestId = paymentQrRequestRef.current + 1;
@@ -336,72 +379,103 @@ function App() {
 
     let stream: ReturnType<typeof connectMonitorStream> | null = null;
     stream = connectMonitorStream((state, message) => {
-      setStreamState({state, message});
+      setStreamState({ state, message });
       if (state === 'connected' && latestScreenRef.current) {
         stream?.publish(latestScreenRef.current);
       }
     });
-    const unsubscribe = screenMonitor.subscribe((observation: ScreenObservation) => {
-      const normalized = normalizeScreen(observation);
-      const identified: IdentifiedScreen = {
-        ...normalized,
-        screenDetection: identifyScreen(normalized),
-      };
-      const screenId = identified.screenDetection?.id ?? null;
-      if (
-        screenId === 'ride-completion' &&
-        previousScreenIdRef.current !== 'ride-completion'
-      ) {
-        const extractedFare =
-          identified.screenDetection?.extractedData.rideValue?.[0] ?? '';
-        const suggestedFare =
-          extractedFare &&
-          identified.elements.some(
-            element =>
-              element.source === 'ocr' &&
-              element.text
-                .replace(/\s+/g, '')
-                .includes(extractedFare.replace(/\s+/g, '')),
-          )
-          ? extractedFare
-          : '';
-        requestPaymentPrompt(suggestedFare)
-          .catch(error => setStatusError(getErrorMessage(error)));
-      }
-      previousScreenIdRef.current = screenId;
-
-      const nextFareSignal =
-        identified.screenDetection?.id === 'ride-offer'
-          ? calculateFareSignal(
-              identified.screenDetection.extractedData,
-              driverRatePerKmRef.current,
+    const unsubscribe = screenMonitor.subscribe(
+      (observation: ScreenObservation) => {
+        const normalized = normalizeScreen(observation);
+        const identified: IdentifiedScreen = {
+          ...normalized,
+          screenDetection: identifyScreen(normalized),
+        };
+        const screenId = identified.screenDetection?.id ?? null;
+        if (
+          screenId === 'ride-completion' &&
+          previousScreenIdRef.current !== 'ride-completion'
+        ) {
+          const extractedFare =
+            identified.screenDetection?.extractedData.rideValue?.[0] ?? '';
+          const suggestedFare =
+            extractedFare &&
+            identified.elements.some(
+              element =>
+                element.source === 'ocr' &&
+                element.text
+                  .replace(/\s+/g, '')
+                  .includes(extractedFare.replace(/\s+/g, '')),
             )
-          : null;
-      setFareSignal(nextFareSignal);
-      latestScreenRef.current = identified;
-      stream?.publish(identified);
-    });
+              ? extractedFare
+              : '';
+          requestPaymentPrompt(suggestedFare).catch(error =>
+            setStatusError(getErrorMessage(error)),
+          );
+        }
+        previousScreenIdRef.current = screenId;
+
+        const nextFareSignal =
+          identified.screenDetection?.id === 'ride-offer'
+            ? calculateFareSignal(
+                identified.screenDetection.extractedData,
+                driverRatePerKmRef.current,
+              )
+            : null;
+        syncFareSignal(nextFareSignal);
+        latestScreenRef.current = identified;
+        stream?.publish(identified);
+      },
+    );
     refreshStatus();
     refreshPaymentData();
     screenMonitor
       .getFareRatePerKm()
       .then(rate => {
         driverRatePerKmRef.current = rate;
-        setDriverRateInput(rate.toLocaleString('pt-BR', {
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 2,
-        }));
+        setDriverRatePerKm(rate);
+        setDriverRateInput(
+          rate.toLocaleString('pt-BR', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          }),
+        );
         setDriverRateReady(true);
+        const latestScreen = latestScreenRef.current;
+        const extractedData =
+          latestScreen?.screenDetection?.id === 'ride-offer'
+            ? latestScreen.screenDetection.extractedData
+            : null;
+        syncFareSignal(
+          extractedData ? calculateFareSignal(extractedData, rate) : null,
+        );
       })
       .catch(error => {
         setDriverRateError(getErrorMessage(error));
         setDriverRateReady(true);
       });
+    if (screenMonitor.isAvailable) {
+      screenMonitor
+        .getDailyGoal()
+        .then(goal => {
+          setDailyGoal(goal);
+          setDailyGoalInput(
+            goal === null
+              ? ''
+              : goal.toLocaleString('pt-BR', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                }),
+          );
+        })
+        .catch(error => setDailyGoalError(getErrorMessage(error)));
+    }
 
     const appStateSubscription = AppState.addEventListener(
       'change',
       (nextState: AppStateStatus) => {
         if (nextState === 'active') {
+          setClockNow(Date.now());
           refreshStatus();
           refreshPaymentData();
         }
@@ -413,7 +487,15 @@ function App() {
       appStateSubscription.remove();
       stream.close();
     };
-  }, [refreshPaymentData, refreshStatus, requestPaymentPrompt]);
+  }, [refreshPaymentData, refreshStatus, requestPaymentPrompt, syncFareSignal]);
+
+  useEffect(() => {
+    const timer = setInterval(
+      () => setClockNow(Date.now()),
+      odometerStatus.running ? 1000 : 60_000,
+    );
+    return () => clearInterval(timer);
+  }, [odometerStatus.running]);
 
   const openAccessibilitySettings = async () => {
     setBusy(true);
@@ -463,6 +545,8 @@ function App() {
     setOdometerBusy(true);
     try {
       await odometer.start();
+      setOdometerElapsedMs(0);
+      setOdometerStartedAt(Date.now());
       setOdometerError(null);
     } catch (error) {
       setOdometerError(getErrorMessage(error));
@@ -475,6 +559,12 @@ function App() {
     setOdometerBusy(true);
     try {
       await odometer.stop();
+      if (odometerStartedAt !== null) {
+        setOdometerElapsedMs(
+          current => current + Math.max(0, Date.now() - odometerStartedAt),
+        );
+        setOdometerStartedAt(null);
+      }
       setOdometerError(null);
     } catch (error) {
       setOdometerError(getErrorMessage(error));
@@ -487,6 +577,8 @@ function App() {
     setOdometerBusy(true);
     try {
       await odometer.clear();
+      setOdometerElapsedMs(0);
+      setOdometerStartedAt(odometerStatus.running ? Date.now() : null);
       setOdometerError(null);
     } catch (error) {
       setOdometerError(getErrorMessage(error));
@@ -504,7 +596,9 @@ function App() {
       rate <= 0 ||
       rate > 1000
     ) {
-      setDriverRateError('Informe uma tarifa maior que zero e até R$ 1.000,00/km.');
+      setDriverRateError(
+        'Informe uma tarifa maior que zero e até R$ 1.000,00/km.',
+      );
       return;
     }
 
@@ -512,6 +606,7 @@ function App() {
     try {
       await screenMonitor.setFareRatePerKm(rate);
       driverRatePerKmRef.current = rate;
+      setDriverRatePerKm(rate);
       setDriverRateInput(
         rate.toLocaleString('pt-BR', {
           minimumFractionDigits: 2,
@@ -528,11 +623,47 @@ function App() {
       const nextFareSignal = extractedData
         ? calculateFareSignal(extractedData, rate)
         : null;
-      setFareSignal(nextFareSignal);
+      syncFareSignal(nextFareSignal);
     } catch (error) {
       setDriverRateError(getErrorMessage(error));
     } finally {
       setDriverRateBusy(false);
+    }
+  };
+
+  const saveDailyGoal = async () => {
+    const input = dailyGoalInput.trim();
+    const normalized = input.includes(',')
+      ? input.replace(/\./g, '').replace(',', '.')
+      : input;
+    const goal = input === '' ? null : Number(normalized);
+    if (
+      goal !== null &&
+      (!Number.isFinite(goal) || goal <= 0 || goal > 1_000_000)
+    ) {
+      setDailyGoalError(
+        'Informe uma meta maior que zero e até R$ 1.000.000,00.',
+      );
+      return;
+    }
+
+    setDailyGoalBusy(true);
+    try {
+      await screenMonitor.setDailyGoal(goal);
+      setDailyGoal(goal);
+      setDailyGoalInput(
+        goal === null
+          ? ''
+          : goal.toLocaleString('pt-BR', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            }),
+      );
+      setDailyGoalError(null);
+    } catch (error) {
+      setDailyGoalError(getErrorMessage(error));
+    } finally {
+      setDailyGoalBusy(false);
     }
   };
 
@@ -572,28 +703,33 @@ function App() {
     }
   };
 
-  const choosePaymentDate = async (field: 'start' | 'end') => {
+  const choosePaymentDate = (field: 'start' | 'end') => {
     const currentDate = field === 'start' ? paymentStartDate : paymentEndDate;
-    try {
-      const selectedDate = await screenMonitor.showDatePicker(currentDate);
-      if (!selectedDate) {
-        return;
-      }
-      if (field === 'start') {
-        setPaymentStartDate(selectedDate);
-        if (selectedDate > paymentEndDate) {
-          setPaymentEndDate(selectedDate);
-        }
-      } else {
-        setPaymentEndDate(selectedDate);
-        if (selectedDate < paymentStartDate) {
-          setPaymentStartDate(selectedDate);
-        }
-      }
-      setPaymentDataError(null);
-    } catch (error) {
-      setPaymentDataError(getErrorMessage(error));
+    const [year, month] = currentDate.split('-').map(Number);
+    setCalendarMonth(new Date(year, month - 1, 1));
+    setDatePickerField(field);
+  };
+
+  const selectPaymentDate = (day: number) => {
+    if (datePickerField === null) {
+      return;
     }
+    const selectedDate = getLocalDateValue(
+      new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), day),
+    );
+    if (datePickerField === 'start') {
+      setPaymentStartDate(selectedDate);
+      if (selectedDate > paymentEndDate) {
+        setPaymentEndDate(selectedDate);
+      }
+    } else {
+      setPaymentEndDate(selectedDate);
+      if (selectedDate < paymentStartDate) {
+        setPaymentStartDate(selectedDate);
+      }
+    }
+    setPaymentDataError(null);
+    setDatePickerField(null);
   };
 
   const deletePayment = async (timestamp: number) => {
@@ -611,11 +747,7 @@ function App() {
   const savePixConfig = async () => {
     setPixConfigBusy(true);
     try {
-      await screenMonitor.setPixConfig(
-        pixKeyInput,
-        pixNameInput,
-        pixCityInput,
-      );
+      await screenMonitor.setPixConfig(pixKeyInput, pixNameInput, pixCityInput);
       setPaymentDataError(null);
     } catch (error) {
       setPaymentDataError(getErrorMessage(error));
@@ -634,405 +766,240 @@ function App() {
     (total, payment) => total + payment.amount,
     0,
   );
+  const todayDate = getLocalDateValue(new Date());
+  const todayEarnings = payments
+    .filter(
+      payment => getLocalDateValue(new Date(payment.timestamp)) === todayDate,
+    )
+    .reduce((total, payment) => total + payment.amount, 0);
+  const recentPayments = payments.slice(0, 3);
+  const elapsedTripMs =
+    odometerElapsedMs +
+    (odometerStartedAt === null
+      ? 0
+      : Math.max(0, clockNow - odometerStartedAt));
+  const selectTab = (tab: AppTab) => {
+    const index = appTabs.indexOf(tab);
+    setActiveTab(tab);
+    pagesRef.current?.scrollTo({ x: index * windowSize.width, animated: true });
+  };
   const suggestedPaymentAmount = parsePaymentAmount(paymentSuggestedFare);
   const promptPaymentPresets = [
     ...(suggestedPaymentAmount === null ? [] : [suggestedPaymentAmount]),
     ...paymentPresets.filter(value => value !== suggestedPaymentAmount),
   ];
-  const paymentQrSize = Math.max(
-    180,
-    Math.min(windowSize.width - 68, 420),
-  );
+  const paymentQrSize = Math.max(180, Math.min(windowSize.width - 68, 420));
+  const calendarDays: Array<number | null> = [
+    ...Array.from({ length: calendarMonth.getDay() }, () => null),
+    ...Array.from(
+      {
+        length: new Date(
+          calendarMonth.getFullYear(),
+          calendarMonth.getMonth() + 1,
+          0,
+        ).getDate(),
+      },
+      (_, index) => index + 1,
+    ),
+  ];
+  const selectedCalendarDate =
+    datePickerField === 'start' ? paymentStartDate : paymentEndDate;
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" />
-      <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.header}>
-          <Text style={styles.eyebrow}>COPILOTO · CAPTURA LOCAL</Text>
-          <Text style={styles.title}>Painel de tela</Text>
-          <Text style={styles.subtitle}>
-            Acompanhe informações visíveis dos aplicativos em primeiro plano.
-          </Text>
-        </View>
-
-        <View style={styles.tabBar}>
+      <View style={styles.header}>
+        <Text style={styles.eyebrow}>COPILOTO · SUA JORNADA</Text>
+        <Text style={styles.title}>{appTabLabels[activeTab]}</Text>
+      </View>
+      <View style={styles.tabBar}>
+        {appTabs.map(tab => (
           <TabButton
-            label="Configurações"
-            selected={activeTab === 'settings'}
-            onPress={() => setActiveTab('settings')}
+            key={tab}
+            icon={tab}
+            label={appTabLabels[tab]}
+            selected={activeTab === tab}
+            onPress={() => selectTab(tab)}
           />
-          <TabButton
-            label="Histórico"
-            selected={activeTab === 'feedback'}
-            onPress={() => setActiveTab('feedback')}
-          />
-        </View>
-
-        {fareSignal ? (
-          <View
-            style={[
-              styles.fareSignalCard,
-              {backgroundColor: fareSignal.backgroundColor},
-            ]}>
-            <Text style={styles.fareSignalTitle}>
-              FAROL DE VALORES · {fareSignal.classification.toUpperCase()}
-            </Text>
-            <Text style={styles.fareSignalFare}>{fareSignal.fareLabel}</Text>
-            <Text style={styles.fareSignalDetail}>
-              {fareSignal.distanceLabel} · {fareSignal.timeLabel}
-            </Text>
-            <Text style={styles.fareSignalDetail}>{fareSignal.rateLabel}</Text>
-            <Text style={styles.fareSignalSuggestion}>
-              SUGESTÃO · {fareSignal.suggestedFareLabel}
-            </Text>
-          </View>
-        ) : null}
-
-        {activeTab === 'settings' ? (
-          <>
-        {movementMonitor.isAvailable ? (
-          <>
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Odômetro GPS</Text>
-            <Text style={styles.odometerDistance}>
-              {(odometerStatus.distanceMeters / 1000).toFixed(3)} km
-            </Text>
-            <Text style={styles.body}>
-              {odometerStatus.running
-                ? odometerStatus.hasFix
-                  ? 'GPS ativo; a distância é atualizada conforme o deslocamento confirmado.'
-                  : 'Buscando a primeira posição GPS. A medição começa quando o sinal estiver disponível.'
-                : 'Inicie para medir a distância percorrida durante uma corrida.'}
-            </Text>
-            <Text style={styles.privacyNote}>
-              Usa localização precisa; leituras imprecisas, saltos improváveis e
-              oscilações menores que a margem de ruído do GPS são descartados.
-            </Text>
-            {odometerError ? (
-              <Text style={styles.errorText}>{odometerError}</Text>
-            ) : null}
-            <ActionButton
-              label="Iniciar odômetro"
-              disabled={odometerBusy || odometerStatus.running}
-              onPress={startOdometer}
-            />
-            <ActionButton
-              label="Parar odômetro"
-              disabled={odometerBusy || !odometerStatus.running}
-              onPress={stopOdometer}
-              secondary
-            />
-            <ActionButton
-              label="Limpar distância"
-              disabled={odometerBusy}
-              onPress={clearOdometer}
-              secondary
-            />
-          </View>
-          <View style={styles.card}>
-            <View style={styles.statusRow}>
+        ))}
+      </View>
+      <ScrollView
+        ref={pagesRef}
+        horizontal
+        pagingEnabled
+        showsHorizontalScrollIndicator={false}
+        onMomentumScrollEnd={event => {
+          const index = Math.round(
+            event.nativeEvent.contentOffset.x / windowSize.width,
+          );
+          setActiveTab(appTabs[index] ?? 'home');
+        }}
+        style={styles.pages}
+      >
+        <View style={{ width: windowSize.width }}>
+          <ScrollView contentContainerStyle={styles.content}>
+            {fareSignal ? (
               <View
                 style={[
-                  styles.statusDot,
-                  movementStatus.state === 'moving'
-                    ? styles.statusDotActive
-                    : movementStatus.state === 'stopped'
-                      ? styles.movementStoppedDot
-                      : styles.statusDotInactive,
+                  styles.fareSignalCard,
+                  { backgroundColor: fareSignal.backgroundColor },
                 ]}
-              />
-              <Text style={styles.cardTitle}>
-                {movementStatus.state === 'moving'
-                ? 'Em movimento'
-                  : movementStatus.state === 'stopped'
-                  ? 'Parado'
-                    : movementEnabled
-                      ? 'Detectando movimento'
-                      : 'Detecção de movimento pausada'}
-              </Text>
-            </View>
-            <Text style={styles.body}>
-              {movementEnabled
-                ? movementStatus.state === 'unknown'
-                  ? 'Aguardando dados dos sensores ou do GPS.'
-                  : `Identificação por ${
-                      movementStatus.source === 'gps'
-                        ? 'GPS'
-                        : 'sensor de movimento do Android'
-                    }.`
-                : 'Ative para identificar se o veículo está em movimento ou parado.'}
-            </Text>
-            {Platform.OS === 'android' && Number(Platform.Version) >= 29 ? (
-              <Text style={styles.privacyNote}>
-                O Android pode solicitar acesso à atividade física e à
-                localização. O GPS é usado como fallback quando o sensor não
-                fornece dados suficientes.
-              </Text>
-            ) : null}
-            <ActionButton
-              label={
-                movementEnabled
-                  ? 'Pausar detecção'
-                  : 'Iniciar detecção de movimento'
-              }
-              disabled={movementBusy}
-              onPress={toggleMovementDetection}
-              secondary={movementEnabled}
-            />
-          </View>
-          </>
-        ) : null}
-
-        {!screenMonitor.isAvailable || Platform.OS !== 'android' ? (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Android necessário</Text>
-            <Text style={styles.body}>
-              A captura de tela depende do serviço de acessibilidade do Android.
-              Esta função ainda não está disponível no iOS.
-            </Text>
-          </View>
-        ) : (
-          <>
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Tarifa por quilômetro</Text>
-              <Text style={styles.body}>
-                Define o valor sugerido no farol. Padrão: R$ 1,50 por km.
-              </Text>
-              <View style={styles.rateInputRow}>
-                <Text style={styles.ratePrefix}>R$</Text>
-                <TextInput
-                  accessibilityLabel="Tarifa desejada por quilômetro"
-                  editable={driverRateReady && !driverRateBusy}
-                  keyboardType="decimal-pad"
-                  onChangeText={setDriverRateInput}
-                  value={driverRateInput}
-                  style={styles.rateInput}
-                />
-                <Text style={styles.rateSuffix}>/km</Text>
+              >
+                <Text style={styles.fareSignalTitle}>
+                  FAROL DE VALORES · {fareSignal.classification.toUpperCase()}
+                </Text>
+                <Text style={styles.fareSignalFare}>
+                  {fareSignal.fareLabel}
+                </Text>
+                <Text style={styles.fareSignalDetail}>
+                  {fareSignal.distanceLabel} · {fareSignal.timeLabel}
+                </Text>
+                <Text style={styles.fareSignalDetail}>
+                  {fareSignal.rateLabel}
+                </Text>
+                <Text style={styles.fareSignalSuggestion}>
+                  SUGESTÃO · {fareSignal.suggestedFareLabel}
+                </Text>
               </View>
-              {driverRateError ? (
-                <Text style={styles.errorText}>{driverRateError}</Text>
-              ) : null}
-              <ActionButton
-                label={
-                  !driverRateReady
-                    ? 'Carregando tarifa...'
-                    : driverRateBusy
-                      ? 'Salvando tarifa...'
-                      : 'Salvar tarifa'
-                }
-                disabled={driverRateBusy || !driverRateReady}
-                onPress={saveDriverRate}
-              />
-            </View>
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Atalhos de recebimento</Text>
-              <Text style={styles.body}>
-                Edite os valores rápidos exibidos na tela de recebimento.
-              </Text>
-              <View style={styles.presetInputRow}>
-                <Text style={styles.ratePrefix}>R$</Text>
-                <TextInput
-                  accessibilityLabel="Novo atalho de recebimento"
-                  keyboardType="decimal-pad"
-                  onChangeText={setPaymentPresetInput}
-                  placeholder="Ex.: 12,50"
-                  placeholderTextColor={colors.muted}
-                  value={paymentPresetInput}
-                  style={styles.presetInput}
-                />
+            ) : null}
+            <View style={styles.metricsCard}>
+              <View style={styles.metricsHeader}>
+                <View>
+                  <Text style={styles.sectionTitle}>Resumo de hoje</Text>
+                  <Text style={styles.mutedText}>Seus ganhos do dia</Text>
+                </View>
                 <Pressable
+                  accessibilityLabel={
+                    valuesVisible ? 'Ocultar valores' : 'Mostrar valores'
+                  }
                   accessibilityRole="button"
-                  onPress={addPaymentPreset}
-                  style={({pressed}) => [
-                    styles.presetAddButton,
-                    pressed && styles.pressedButton,
-                  ]}>
-                  <Text style={styles.presetAddButtonText}>Adicionar</Text>
+                  onPress={() => setValuesVisible(value => !value)}
+                  style={styles.eyeButton}
+                >
+                  <SvgIcon
+                    name={valuesVisible ? 'eye' : 'eyeOff'}
+                    color={colors.accent}
+                    size={22}
+                  />
                 </Pressable>
               </View>
-              {paymentPresets.length === 0 ? (
-                <Text style={styles.mutedText}>Nenhum atalho cadastrado.</Text>
-              ) : (
-                <View style={styles.presetList}>
-                  {paymentPresets.map(preset => (
-                    <View key={preset} style={styles.presetChip}>
-                      <Text style={styles.presetChipText}>
-                        {formatCurrency(preset)}
-                      </Text>
-                      <Pressable
-                        accessibilityLabel={`Remover atalho ${formatCurrency(preset)}`}
-                        accessibilityRole="button"
-                        onPress={() =>
-                          savePaymentPresets(
-                            paymentPresets.filter(value => value !== preset),
-                          )
-                        }
-                        style={styles.presetRemoveButton}>
-                        <Text style={styles.presetRemoveButtonText}>×</Text>
-                      </Pressable>
-                    </View>
-                  ))}
+              <Text style={styles.dailyEarningsValue}>
+                {valuesVisible ? formatCurrency(todayEarnings) : '••••••'}
+              </Text>
+              <View style={styles.metricDivider} />
+              <View style={styles.metricGrid}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => selectTab('settings')}
+                  style={styles.metricItem}
+                >
+                  <Text style={styles.metricLabel}>Meta do dia</Text>
+                  <Text style={styles.metricValue}>
+                    {valuesVisible
+                      ? dailyGoal === null
+                        ? 'Definir meta'
+                        : formatCurrency(dailyGoal)
+                      : '••••••'}
+                  </Text>
+                </Pressable>
+                <View style={styles.metricItem}>
+                  <Text style={styles.metricLabel}>Tarifa configurada</Text>
+                  <Text style={styles.metricValue}>
+                    {valuesVisible
+                      ? `${formatCurrency(driverRatePerKm)}/km`
+                      : '••••••'}
+                  </Text>
                 </View>
-              )}
-              {paymentDataError ? (
-                <Text style={styles.errorText}>{paymentDataError}</Text>
+              </View>
+              {dailyGoal !== null && valuesVisible ? (
+                <View style={styles.goalProgressTrack}>
+                  <View
+                    style={[
+                      styles.goalProgressValue,
+                      {
+                        width: `${Math.min(
+                          100,
+                          (todayEarnings / dailyGoal) * 100,
+                        )}%`,
+                      },
+                    ]}
+                  />
+                </View>
               ) : null}
             </View>
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Recebimento Pix</Text>
-              <View style={styles.pixConfigFields}>
-                <TextInput
-                  accessibilityLabel="Chave Pix"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  maxLength={77}
-                  onChangeText={setPixKeyInput}
-                  placeholder="Chave Pix"
-                  placeholderTextColor={colors.muted}
-                  value={pixKeyInput}
-                  style={styles.pixConfigInput}
-                />
-                <TextInput
-                  accessibilityLabel="Nome do recebedor Pix"
-                  maxLength={25}
-                  onChangeText={setPixNameInput}
-                  placeholder="Nome do recebedor"
-                  placeholderTextColor={colors.muted}
-                  value={pixNameInput}
-                  style={styles.pixConfigInput}
-                />
-                <TextInput
-                  accessibilityLabel="Cidade do recebedor Pix"
-                  autoCapitalize="characters"
-                  maxLength={15}
-                  onChangeText={setPixCityInput}
-                  placeholder="Cidade"
-                  placeholderTextColor={colors.muted}
-                  value={pixCityInput}
-                  style={styles.pixConfigInput}
-                />
-              </View>
-              {paymentDataError ? (
-                <Text style={styles.errorText}>{paymentDataError}</Text>
-              ) : null}
-              <ActionButton
-                label={pixConfigBusy ? 'Salvando...' : 'Salvar dados Pix'}
-                disabled={pixConfigBusy}
-                onPress={savePixConfig}
-                secondary
-              />
-            </View>
-            <View style={styles.card}>
-              <View style={styles.statusRow}>
-                <View
-                  style={[
-                    styles.statusDot,
-                    monitoring && accessibilityEnabled
-                      ? styles.statusDotActive
-                      : styles.statusDotInactive,
-                  ]}
-                />
-                <Text style={styles.cardTitle}>
-                  {monitoring && accessibilityEnabled
-                    ? 'Monitoramento ativo'
-                    : 'Monitoramento pausado'}
-                </Text>
-              </View>
-              <Text style={styles.body}>
-                {accessibilityEnabled
-                  ? 'A permissão de acessibilidade está habilitada neste dispositivo.'
-                  : 'Habilite o serviço do Copiloto nas configurações de acessibilidade do Android.'}
-              </Text>
-              {!accessibilityEnabled ? (
-                <ActionButton
-                  label="Abrir configurações de acessibilidade"
-                  disabled={busy}
-                  onPress={openAccessibilitySettings}
-                />
-              ) : (
-                <ActionButton
-                  label={monitoring ? 'Pausar captura' : 'Iniciar captura'}
-                  disabled={busy || status === null}
-                  onPress={toggleMonitoring}
-                  secondary={monitoring}
-                />
-              )}
-              <Text style={styles.privacyNote}>
-                A captura só começa após sua ativação. O OCR é processado no
-                dispositivo; com o painel WebSocket conectado, o texto
-                reconhecido é transmitido ao servidor configurado. O app não
-                persiste capturas.
-              </Text>
-              {status?.targetPackages.length ? (
-                <Text style={styles.mutedText}>
-                  Pacotes monitorados: {status.targetPackages.join(', ')}
-                </Text>
-              ) : null}
-            </View>
-
-            {statusError ? (
-              <View style={[styles.card, styles.errorCard]}>
-                <Text style={styles.errorText}>{statusError}</Text>
-              </View>
-            ) : null}
-
-            <View style={styles.streamStatus}>
-              <View
-                style={[
-                  styles.statusDot,
-                  streamState.state === 'connected'
-                    ? styles.statusDotActive
-                    : styles.statusDotInactive,
-                ]}
-              />
-              <View style={styles.streamStatusCopy}>
-                <Text style={styles.streamStatusTitle}>
-                  Painel WebSocket: {getStreamStateLabel(streamState.state)}
-                </Text>
-                <Text style={styles.mutedText}>
-                  {streamState.message ??
-                    (streamState.state === 'disabled'
-                      ? 'Configure a URL em src/config/monitorServer.ts.'
-                      : 'As telas capturadas também serão enviadas ao painel web.')}
-                </Text>
-              </View>
-            </View>
-
-          </>
-        )}
-          </>
-        ) : (
-          <>
             <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>Histórico de pagamentos</Text>
+              <Text style={styles.sectionTitle}>Corridas recentes</Text>
+              <Pressable onPress={() => selectTab('history')}>
+                <Text style={styles.linkText}>Ver histórico</Text>
+              </Pressable>
+            </View>
+            {recentPayments.length === 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.body}>
+                  Suas corridas confirmadas aparecerão aqui.
+                </Text>
+              </View>
+            ) : (
+              recentPayments.map(payment => (
+                <View key={payment.timestamp} style={styles.paymentHistoryRow}>
+                  <View style={styles.paymentHistoryCopy}>
+                    <Text style={styles.paymentHistoryTitle}>
+                      Corrida recebida
+                    </Text>
+                    <Text style={styles.mutedText}>
+                      {new Date(payment.timestamp).toLocaleString('pt-BR')}
+                    </Text>
+                  </View>
+                  <Text style={styles.paymentHistoryAmount}>
+                    {valuesVisible ? formatCurrency(payment.amount) : '••••'}
+                  </Text>
+                </View>
+              ))
+            )}
+            <ActionButton
+              label="Adicionar recebimento"
+              disabled={!screenMonitor.isAvailable || status === null || busy}
+              onPress={addManualPayment}
+            />
+          </ScrollView>
+        </View>
+
+        <View style={{ width: windowSize.width }}>
+          <ScrollView contentContainerStyle={styles.content}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Histórico de corridas</Text>
               <Text style={styles.mutedText}>
                 {filteredPayments.length}{' '}
                 {filteredPayments.length === 1 ? 'corrida' : 'corridas'}
               </Text>
             </View>
             <ActionButton
-              label="Adicionar pagamento manualmente"
+              label="Adicionar corrida manualmente"
               disabled={!screenMonitor.isAvailable || status === null || busy}
               onPress={addManualPayment}
             />
             <View style={styles.paymentFilters}>
               <Pressable
-                accessibilityLabel={`Data inicial ${formatDateValue(paymentStartDate)}`}
+                accessibilityLabel={`Data inicial ${formatDateValue(
+                  paymentStartDate,
+                )}`}
                 accessibilityRole="button"
                 onPress={() => choosePaymentDate('start')}
-                style={styles.paymentDateInput}>
+                style={styles.paymentDateInput}
+              >
                 <Text style={styles.paymentDateLabel}>De</Text>
                 <Text style={styles.paymentDateValue}>
                   {formatDateValue(paymentStartDate)}
                 </Text>
               </Pressable>
               <Pressable
-                accessibilityLabel={`Data final ${formatDateValue(paymentEndDate)}`}
+                accessibilityLabel={`Data final ${formatDateValue(
+                  paymentEndDate,
+                )}`}
                 accessibilityRole="button"
                 onPress={() => choosePaymentDate('end')}
-                style={styles.paymentDateInput}>
+                style={styles.paymentDateInput}
+              >
                 <Text style={styles.paymentDateLabel}>Até</Text>
                 <Text style={styles.paymentDateValue}>
                   {formatDateValue(paymentEndDate)}
@@ -1040,7 +1007,7 @@ function App() {
               </Pressable>
             </View>
             <View style={styles.paymentTotal}>
-              <Text style={styles.paymentTotalLabel}>Total</Text>
+              <Text style={styles.paymentTotalLabel}>Total no período</Text>
               <Text style={styles.paymentTotalValue}>
                 {formatCurrency(filteredPaymentTotal)}
               </Text>
@@ -1054,8 +1021,8 @@ function App() {
               <View style={styles.card}>
                 <Text style={styles.body}>
                   {payments.length === 0
-                    ? 'Os pagamentos confirmados aparecerão aqui.'
-                    : 'Nenhum pagamento corresponde aos filtros.'}
+                    ? 'As corridas confirmadas aparecerão aqui.'
+                    : 'Nenhuma corrida corresponde ao período selecionado.'}
                 </Text>
               </View>
             ) : (
@@ -1076,15 +1043,523 @@ function App() {
                     accessibilityLabel="Excluir corrida do histórico"
                     accessibilityRole="button"
                     onPress={() => deletePayment(payment.timestamp)}
-                    style={styles.paymentDeleteButton}>
+                    style={styles.paymentDeleteButton}
+                  >
                     <Text style={styles.paymentDeleteText}>Excluir</Text>
                   </Pressable>
                 </View>
               ))
             )}
-          </>
-        )}
+          </ScrollView>
+        </View>
+
+        <View style={{ width: windowSize.width }}>
+          <ScrollView contentContainerStyle={styles.content}>
+            <View style={styles.card}>
+              <View style={styles.statusRow}>
+                <Text style={styles.cardTitle}>Corrida em andamento</Text>
+                <View
+                  style={[
+                    styles.odometerStatusPill,
+                    odometerStatus.running && styles.odometerStatusPillActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.odometerStatusText,
+                      odometerStatus.running && styles.odometerStatusTextActive,
+                    ]}
+                  >
+                    {odometerStatus.running ? 'ATIVA' : 'PARADA'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.odometerDistance}>
+                {(odometerStatus.distanceMeters / 1000).toFixed(3)} km
+              </Text>
+              <Text style={styles.mutedText}>Distância percorrida</Text>
+              <View style={styles.tripMetrics}>
+                <View style={styles.tripMetric}>
+                  <Text style={styles.metricLabel}>Tempo percorrido</Text>
+                  <Text style={styles.tripMetricValue}>
+                    {formatDuration(elapsedTripMs)}
+                  </Text>
+                </View>
+                <View style={styles.tripMetric}>
+                  <Text style={styles.metricLabel}>Valor estimado</Text>
+                  <Text style={styles.tripMetricValue}>
+                    {formatCurrency(
+                      (odometerStatus.distanceMeters / 1000) * driverRatePerKm,
+                    )}
+                  </Text>
+                  <Text style={styles.mutedText}>
+                    {formatCurrency(driverRatePerKm)}/km
+                  </Text>
+                </View>
+                <View style={styles.tripMetric}>
+                  <Text style={styles.metricLabel}>Gastos</Text>
+                  <Text style={styles.tripMetricValue}>Em breve</Text>
+                </View>
+              </View>
+              <Text style={styles.body}>
+                {odometerStatus.running
+                  ? odometerStatus.hasFix
+                    ? 'GPS ativo; resumo atualizado durante o percurso.'
+                    : 'Buscando a primeira posição GPS.'
+                  : 'Inicie o odômetro para acompanhar uma corrida em tempo real.'}
+              </Text>
+              {odometerError ? (
+                <Text style={styles.errorText}>{odometerError}</Text>
+              ) : null}
+              <ActionButton
+                label="Iniciar corrida"
+                disabled={odometerBusy || odometerStatus.running}
+                onPress={startOdometer}
+              />
+              <ActionButton
+                label="Encerrar corrida"
+                disabled={odometerBusy || !odometerStatus.running}
+                onPress={stopOdometer}
+                secondary
+              />
+              <ActionButton
+                label="Zerar odômetro"
+                disabled={odometerBusy}
+                onPress={clearOdometer}
+                secondary
+              />
+              <Text style={styles.privacyNote}>
+                Usa localização precisa. Leituras imprecisas e saltos
+                improváveis são descartados.
+              </Text>
+            </View>
+            {movementMonitor.isAvailable ? (
+              <View style={styles.card}>
+                <View style={styles.statusRow}>
+                  <View
+                    style={[
+                      styles.statusDot,
+                      movementStatus.state === 'moving'
+                        ? styles.statusDotActive
+                        : movementStatus.state === 'stopped'
+                        ? styles.movementStoppedDot
+                        : styles.statusDotInactive,
+                    ]}
+                  />
+                  <Text style={styles.cardTitle}>
+                    {movementStatus.state === 'moving'
+                      ? 'Em movimento'
+                      : movementStatus.state === 'stopped'
+                      ? 'Parado'
+                      : movementEnabled
+                      ? 'Detectando movimento'
+                      : 'Detecção pausada'}
+                  </Text>
+                </View>
+                <Text style={styles.body}>
+                  {movementEnabled
+                    ? movementStatus.state === 'unknown'
+                      ? 'Aguardando dados dos sensores ou do GPS.'
+                      : `Identificação por ${
+                          movementStatus.source === 'gps'
+                            ? 'GPS'
+                            : 'sensor de movimento do Android'
+                        }.`
+                    : 'Ative para identificar se o veículo está em movimento ou parado.'}
+                </Text>
+                <ActionButton
+                  label={
+                    movementEnabled
+                      ? 'Pausar detecção'
+                      : 'Iniciar detecção de movimento'
+                  }
+                  disabled={movementBusy}
+                  onPress={toggleMovementDetection}
+                  secondary={movementEnabled}
+                />
+              </View>
+            ) : null}
+          </ScrollView>
+        </View>
+
+        <View style={{ width: windowSize.width }}>
+          <ScrollView contentContainerStyle={styles.content}>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Meta de ganhos do dia</Text>
+              <Text style={styles.body}>
+                Acompanhe seu progresso na tela inicial. Deixe em branco para
+                remover a meta.
+              </Text>
+              <View style={styles.rateInputRow}>
+                <Text style={styles.ratePrefix}>R$</Text>
+                <TextInput
+                  accessibilityLabel="Meta de ganhos do dia"
+                  keyboardType="decimal-pad"
+                  onChangeText={setDailyGoalInput}
+                  placeholder="Ex.: 300,00"
+                  placeholderTextColor={colors.muted}
+                  value={dailyGoalInput}
+                  style={styles.rateInput}
+                />
+              </View>
+              {dailyGoalError ? (
+                <Text style={styles.errorText}>{dailyGoalError}</Text>
+              ) : null}
+              <ActionButton
+                label={dailyGoalBusy ? 'Salvando meta...' : 'Salvar meta'}
+                disabled={dailyGoalBusy}
+                onPress={saveDailyGoal}
+              />
+            </View>
+            {!screenMonitor.isAvailable || Platform.OS !== 'android' ? (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Android necessário</Text>
+                <Text style={styles.body}>
+                  A captura de tela depende do serviço de acessibilidade do
+                  Android. Esta função ainda não está disponível no iOS.
+                </Text>
+              </View>
+            ) : (
+              <>
+                <View style={styles.card}>
+                  <Text style={styles.cardTitle}>Tarifa por quilômetro</Text>
+                  <Text style={styles.body}>
+                    Usada no valor sugerido do farol e na estimativa do
+                    odômetro.
+                  </Text>
+                  <View style={styles.rateInputRow}>
+                    <Text style={styles.ratePrefix}>R$</Text>
+                    <TextInput
+                      accessibilityLabel="Tarifa desejada por quilômetro"
+                      editable={driverRateReady && !driverRateBusy}
+                      keyboardType="decimal-pad"
+                      onChangeText={setDriverRateInput}
+                      value={driverRateInput}
+                      style={styles.rateInput}
+                    />
+                    <Text style={styles.rateSuffix}>/km</Text>
+                  </View>
+                  {driverRateError ? (
+                    <Text style={styles.errorText}>{driverRateError}</Text>
+                  ) : null}
+                  <ActionButton
+                    label={
+                      !driverRateReady
+                        ? 'Carregando tarifa...'
+                        : driverRateBusy
+                        ? 'Salvando tarifa...'
+                        : 'Salvar tarifa'
+                    }
+                    disabled={driverRateBusy || !driverRateReady}
+                    onPress={saveDriverRate}
+                  />
+                </View>
+                <View style={styles.card}>
+                  <Text style={styles.cardTitle}>Atalhos de recebimento</Text>
+                  <Text style={styles.body}>
+                    Edite os valores rápidos exibidos na tela de recebimento.
+                  </Text>
+                  <View style={styles.presetInputRow}>
+                    <Text style={styles.ratePrefix}>R$</Text>
+                    <TextInput
+                      accessibilityLabel="Novo atalho de recebimento"
+                      keyboardType="decimal-pad"
+                      onChangeText={setPaymentPresetInput}
+                      placeholder="Ex.: 12,50"
+                      placeholderTextColor={colors.muted}
+                      value={paymentPresetInput}
+                      style={styles.presetInput}
+                    />
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={addPaymentPreset}
+                      style={({ pressed }) => [
+                        styles.presetAddButton,
+                        pressed && styles.pressedButton,
+                      ]}
+                    >
+                      <Text style={styles.presetAddButtonText}>Adicionar</Text>
+                    </Pressable>
+                  </View>
+                  {paymentPresets.length === 0 ? (
+                    <Text style={styles.mutedText}>
+                      Nenhum atalho cadastrado.
+                    </Text>
+                  ) : (
+                    <View style={styles.presetList}>
+                      {paymentPresets.map(preset => (
+                        <View key={preset} style={styles.presetChip}>
+                          <Text style={styles.presetChipText}>
+                            {formatCurrency(preset)}
+                          </Text>
+                          <Pressable
+                            accessibilityLabel={`Remover atalho ${formatCurrency(
+                              preset,
+                            )}`}
+                            accessibilityRole="button"
+                            onPress={() =>
+                              savePaymentPresets(
+                                paymentPresets.filter(
+                                  value => value !== preset,
+                                ),
+                              )
+                            }
+                            style={styles.presetRemoveButton}
+                          >
+                            <SvgIcon
+                              name="close"
+                              color={colors.muted}
+                              size={16}
+                            />
+                          </Pressable>
+                        </View>
+                      ))}
+                    </View>
+                  )}
+                  {paymentDataError ? (
+                    <Text style={styles.errorText}>{paymentDataError}</Text>
+                  ) : null}
+                </View>
+                <View style={styles.card}>
+                  <Text style={styles.cardTitle}>Recebimento Pix</Text>
+                  <View style={styles.pixConfigFields}>
+                    <TextInput
+                      accessibilityLabel="Chave Pix"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      maxLength={77}
+                      onChangeText={setPixKeyInput}
+                      placeholder="Chave Pix"
+                      placeholderTextColor={colors.muted}
+                      value={pixKeyInput}
+                      style={styles.pixConfigInput}
+                    />
+                    <TextInput
+                      accessibilityLabel="Nome do recebedor Pix"
+                      maxLength={25}
+                      onChangeText={setPixNameInput}
+                      placeholder="Nome do recebedor"
+                      placeholderTextColor={colors.muted}
+                      value={pixNameInput}
+                      style={styles.pixConfigInput}
+                    />
+                    <TextInput
+                      accessibilityLabel="Cidade do recebedor Pix"
+                      autoCapitalize="characters"
+                      maxLength={15}
+                      onChangeText={setPixCityInput}
+                      placeholder="Cidade"
+                      placeholderTextColor={colors.muted}
+                      value={pixCityInput}
+                      style={styles.pixConfigInput}
+                    />
+                  </View>
+                  {paymentDataError ? (
+                    <Text style={styles.errorText}>{paymentDataError}</Text>
+                  ) : null}
+                  <ActionButton
+                    label={pixConfigBusy ? 'Salvando...' : 'Salvar dados Pix'}
+                    disabled={pixConfigBusy}
+                    onPress={savePixConfig}
+                    secondary
+                  />
+                </View>
+                <View style={styles.card}>
+                  <View style={styles.statusRow}>
+                    <View
+                      style={[
+                        styles.statusDot,
+                        monitoring && accessibilityEnabled
+                          ? styles.statusDotActive
+                          : styles.statusDotInactive,
+                      ]}
+                    />
+                    <Text style={styles.cardTitle}>
+                      {monitoring && accessibilityEnabled
+                        ? 'Monitoramento ativo'
+                        : 'Monitoramento pausado'}
+                    </Text>
+                  </View>
+                  <Text style={styles.body}>
+                    {accessibilityEnabled
+                      ? 'A permissão de acessibilidade está habilitada neste dispositivo.'
+                      : 'Habilite o serviço do Copiloto nas configurações de acessibilidade do Android.'}
+                  </Text>
+                  {!accessibilityEnabled ? (
+                    <ActionButton
+                      label="Abrir configurações de acessibilidade"
+                      disabled={busy}
+                      onPress={openAccessibilitySettings}
+                    />
+                  ) : (
+                    <ActionButton
+                      label={monitoring ? 'Pausar captura' : 'Iniciar captura'}
+                      disabled={busy || status === null}
+                      onPress={toggleMonitoring}
+                      secondary={monitoring}
+                    />
+                  )}
+                  <Text style={styles.privacyNote}>
+                    A captura só começa após sua ativação. O OCR é processado no
+                    dispositivo; com o painel WebSocket conectado, o texto
+                    reconhecido é transmitido ao servidor configurado. O app não
+                    persiste capturas.
+                  </Text>
+                  {status?.targetPackages.length ? (
+                    <Text style={styles.mutedText}>
+                      Pacotes monitorados: {status.targetPackages.join(', ')}
+                    </Text>
+                  ) : null}
+                </View>
+                {statusError ? (
+                  <View style={[styles.card, styles.errorCard]}>
+                    <Text style={styles.errorText}>{statusError}</Text>
+                  </View>
+                ) : null}
+                <View style={styles.streamStatus}>
+                  <View
+                    style={[
+                      styles.statusDot,
+                      streamState.state === 'connected'
+                        ? styles.statusDotActive
+                        : styles.statusDotInactive,
+                    ]}
+                  />
+                  <View style={styles.streamStatusCopy}>
+                    <Text style={styles.streamStatusTitle}>
+                      Painel WebSocket: {getStreamStateLabel(streamState.state)}
+                    </Text>
+                    <Text style={styles.mutedText}>
+                      {streamState.message ??
+                        (streamState.state === 'disabled'
+                          ? 'Configure a URL em src/config/monitorServer.ts.'
+                          : 'As telas capturadas também serão enviadas ao painel web.')}
+                    </Text>
+                  </View>
+                </View>
+              </>
+            )}
+          </ScrollView>
+        </View>
       </ScrollView>
+      <Modal
+        animationType="fade"
+        onRequestClose={() => setDatePickerField(null)}
+        transparent
+        visible={datePickerField !== null}
+      >
+        <View style={styles.calendarOverlay}>
+          <Pressable
+            accessibilityLabel="Fechar calendário"
+            accessibilityRole="button"
+            onPress={() => setDatePickerField(null)}
+            style={StyleSheet.absoluteFill}
+          />
+          <View
+            style={[
+              styles.calendarCard,
+              { width: Math.min(windowSize.width - 40, 390) },
+            ]}
+          >
+            <Text style={styles.calendarTitle}>
+              {datePickerField === 'start' ? 'Data inicial' : 'Data final'}
+            </Text>
+            <View style={styles.calendarMonthHeader}>
+              <Pressable
+                accessibilityLabel="Mês anterior"
+                accessibilityRole="button"
+                onPress={() =>
+                  setCalendarMonth(
+                    current =>
+                      new Date(
+                        current.getFullYear(),
+                        current.getMonth() - 1,
+                        1,
+                      ),
+                  )
+                }
+                style={styles.calendarArrow}
+              >
+                <SvgIcon name="chevronLeft" color={colors.ink} size={20} />
+              </Pressable>
+              <Text style={styles.calendarMonth}>
+                {calendarMonth.toLocaleDateString('pt-BR', {
+                  month: 'long',
+                  year: 'numeric',
+                })}
+              </Text>
+              <Pressable
+                accessibilityLabel="Próximo mês"
+                accessibilityRole="button"
+                onPress={() =>
+                  setCalendarMonth(
+                    current =>
+                      new Date(
+                        current.getFullYear(),
+                        current.getMonth() + 1,
+                        1,
+                      ),
+                  )
+                }
+                style={styles.calendarArrow}
+              >
+                <SvgIcon name="chevronRight" color={colors.ink} size={20} />
+              </Pressable>
+            </View>
+            <View style={styles.calendarGrid}>
+              {['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map((weekday, index) => (
+                <View key={`${weekday}-${index}`} style={styles.calendarCell}>
+                  <Text style={styles.calendarWeekday}>{weekday}</Text>
+                </View>
+              ))}
+              {calendarDays.map((day, index) => {
+                if (day === null) {
+                  return (
+                    <View key={`empty-${index}`} style={styles.calendarCell} />
+                  );
+                }
+                const dayDate = getLocalDateValue(
+                  new Date(
+                    calendarMonth.getFullYear(),
+                    calendarMonth.getMonth(),
+                    day,
+                  ),
+                );
+                const selected = dayDate === selectedCalendarDate;
+                return (
+                  <Pressable
+                    key={day}
+                    accessibilityLabel={`Selecionar dia ${day}`}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    onPress={() => selectPaymentDate(day)}
+                    style={[
+                      styles.calendarCell,
+                      styles.calendarDay,
+                      selected && styles.selectedCalendarDay,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.calendarDayText,
+                        selected && styles.selectedCalendarDayText,
+                      ]}
+                    >
+                      {day}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <ActionButton
+              label="Cancelar"
+              disabled={false}
+              onPress={() => setDatePickerField(null)}
+              secondary
+            />
+          </View>
+        </View>
+      </Modal>
       <Modal
         animationType="fade"
         onRequestClose={() => {
@@ -1094,7 +1569,8 @@ function App() {
         }}
         statusBarTranslucent={false}
         transparent
-        visible={paymentPromptVisible}>
+        visible={paymentPromptVisible}
+      >
         <View style={styles.paymentModalRoot}>
           <Pressable
             accessibilityLabel="Cancelar recebimento"
@@ -1106,7 +1582,8 @@ function App() {
           <ScrollView
             contentContainerStyle={styles.paymentModalScroll}
             keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}>
+            showsVerticalScrollIndicator={false}
+          >
             <View
               style={[
                 styles.paymentModalCard,
@@ -1114,12 +1591,14 @@ function App() {
                   maxHeight: windowSize.height - 64,
                   width: Math.min(windowSize.width - 32, 500),
                 },
-              ]}>
+              ]}
+            >
               <Animated.Text
                 style={[
                   styles.paymentModalStatus,
-                  {opacity: paymentStatusOpacity},
-                ]}>
+                  { opacity: paymentStatusOpacity },
+                ]}
+              >
                 {paymentCurrentAmount === null
                   ? 'Aguardando pagamento...'
                   : `Receber ${formatCurrency(paymentCurrentAmount)}`}
@@ -1152,8 +1631,9 @@ function App() {
                         setPaymentAmountInput('');
                         setPaymentAmountError(null);
                       }}
-                      style={styles.paymentAmountClear}>
-                      <Text style={styles.paymentAmountClearText}>×</Text>
+                      style={styles.paymentAmountClear}
+                    >
+                      <SvgIcon name="close" color={colors.ink} size={18} />
                     </Pressable>
                   </View>
                   {paymentAmountError ? (
@@ -1169,13 +1649,15 @@ function App() {
                   <ScrollView
                     contentContainerStyle={styles.paymentPresetRow}
                     horizontal
-                    showsHorizontalScrollIndicator={false}>
+                    showsHorizontalScrollIndicator={false}
+                  >
                     {promptPaymentPresets.map(amount => (
                       <Pressable
                         key={amount}
                         accessibilityRole="button"
                         onPress={() => selectPaymentAmount(amount)}
-                        style={styles.paymentPresetButton}>
+                        style={styles.paymentPresetButton}
+                      >
                         <Text style={styles.paymentPresetButtonText}>
                           {formatCurrency(amount)}
                         </Text>
@@ -1198,18 +1680,19 @@ function App() {
                     <Image
                       accessibilityLabel="QR Code Pix"
                       resizeMode="contain"
-                      source={{uri: paymentQr}}
+                      source={{ uri: paymentQr }}
                       style={[
                         styles.paymentQrImage,
-                        {height: paymentQrSize, width: paymentQrSize},
+                        { height: paymentQrSize, width: paymentQrSize },
                       ]}
                     />
                   ) : (
                     <View
                       style={[
                         styles.paymentQrPlaceholder,
-                        {height: paymentQrSize, width: paymentQrSize},
-                      ]}>
+                        { height: paymentQrSize, width: paymentQrSize },
+                      ]}
+                    >
                       <Text style={styles.paymentModalMessage}>
                         {paymentQrLoading
                           ? 'Gerando QR Code...'
@@ -1227,18 +1710,20 @@ function App() {
                     onPress={() => {
                       setPaymentEntryVisible(true);
                       setPaymentAmountError(null);
-                      setTimeout(() => paymentAmountInputRef.current?.focus(), 100);
+                      setTimeout(
+                        () => paymentAmountInputRef.current?.focus(),
+                        100,
+                      );
                     }}
-                    style={styles.paymentInformButton}>
+                    style={styles.paymentInformButton}
+                  >
                     <Text style={styles.paymentInformText}>Informar valor</Text>
                   </Pressable>
                 </>
               )}
 
               <ActionButton
-                label={
-                  paymentSaving ? 'Salvando...' : 'Confirmar pagamento'
-                }
+                label={paymentSaving ? 'Salvando...' : 'Confirmar pagamento'}
                 disabled={paymentSaving}
                 onPress={confirmPayment}
               />
@@ -1278,11 +1763,23 @@ function formatCurrency(amount: number) {
   })}`;
 }
 
+function formatDuration(milliseconds: number) {
+  const totalSeconds = Math.floor(milliseconds / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return [hours, minutes, seconds]
+    .map(value => String(value).padStart(2, '0'))
+    .join(':');
+}
+
 function TabButton({
+  icon,
   label,
   selected,
   onPress,
 }: {
+  icon: AppTab;
   label: string;
   selected: boolean;
   onPress: () => void;
@@ -1290,17 +1787,90 @@ function TabButton({
   return (
     <Pressable
       accessibilityRole="tab"
-      accessibilityState={{selected}}
+      accessibilityState={{ selected }}
       onPress={onPress}
-      style={({pressed}) => [
+      style={({ pressed }) => [
         styles.tabButton,
         selected && styles.selectedTabButton,
         pressed && styles.pressedButton,
-      ]}>
-      <Text style={[styles.tabButtonText, selected && styles.selectedTabButtonText]}>
+      ]}
+    >
+      <SvgIcon
+        name={icon}
+        color={selected ? colors.accent : colors.muted}
+        size={20}
+      />
+      <Text
+        numberOfLines={1}
+        style={[styles.tabButtonText, selected && styles.selectedTabButtonText]}
+      >
         {label}
       </Text>
     </Pressable>
+  );
+}
+
+function SvgIcon({
+  name,
+  color,
+  size,
+}: {
+  name: AppTab | 'eye' | 'eyeOff' | 'close' | 'chevronLeft' | 'chevronRight';
+  color: string;
+  size: number;
+}) {
+  const paths: Record<
+    AppTab | 'eye' | 'eyeOff' | 'close' | 'chevronLeft' | 'chevronRight',
+    string
+  > = {
+    home: 'M3 10.5 12 3l9 7.5M5 9.5V21h14V9.5M9 21v-7h6v7',
+    history: 'M12 7v5l3 2',
+    odometer: 'M4 19a9 9 0 1 1 16 0M12 12l4-4M7 19h10',
+    settings:
+      'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7ZM19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.6 2.8-.2-.1a1.7 1.7 0 0 0-1.9.2l-.2.1h-3.2l-.1-.2a1.7 1.7 0 0 0-1.5-1 1.7 1.7 0 0 0-1.5 1l-.1.2H6.3l-.2-.1a1.7 1.7 0 0 0-1.9-.2l-.2.1-1.6-2.8.1-.1a1.7 1.7 0 0 0 .3-1.9l-.1-.2v-3.2l.2-.1a1.7 1.7 0 0 0 1-1.5 1.7 1.7 0 0 0-1-1.5l-.2-.1V5.2l.1-.2a1.7 1.7 0 0 0 .2-1.9l-.1-.2 2.8-1.6.1.1a1.7 1.7 0 0 0 1.9.3l.2-.1h3.2l.1.2a1.7 1.7 0 0 0 1.5 1 1.7 1.7 0 0 0 1.5-1l.1-.2h3.2l.2.1a1.7 1.7 0 0 0 1.9.2l.2-.1 1.6 2.8-.1.1a1.7 1.7 0 0 0-.3 1.9l.1.2v3.2l-.2.1a1.7 1.7 0 0 0-1 1.5 1.7 1.7 0 0 0 1 1.5l.2.1v3.2Z',
+    eye: 'M2.5 12s3.4-6 9.5-6 9.5 6 9.5 6-3.4 6-9.5 6-9.5-6-9.5-6Z',
+    eyeOff:
+      'm3 3 18 18M10.6 6.2A10 10 0 0 1 12 6c6.1 0 9.5 6 9.5 6a16 16 0 0 1-3.2 3.8M6.2 6.7C3.8 8.1 2.5 12 2.5 12s3.4 6 9.5 6c1 0 1.9-.2 2.7-.5',
+    close: 'm6 6 12 12M18 6 6 18',
+    chevronLeft: 'm15 18-6-6 6-6',
+    chevronRight: 'm9 18 6-6-6-6',
+  };
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      {name === 'history' ? (
+        <>
+          <Circle cx="12" cy="12" r="9" stroke={color} strokeWidth="1.8" />
+          <Path
+            d={paths.history}
+            stroke={color}
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      ) : name === 'eye' || name === 'eyeOff' || name === 'close' ? (
+        <>
+          <Path
+            d={paths[name]}
+            stroke={color}
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          {name === 'eye' ? (
+            <Circle cx="12" cy="12" r="2.5" stroke={color} strokeWidth="1.8" />
+          ) : null}
+        </>
+      ) : (
+        <Path
+          d={paths[name]}
+          stroke={color}
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+    </Svg>
   );
 }
 
@@ -1318,16 +1888,19 @@ function ActionButton({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{disabled}}
+      accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
-      style={({pressed}) => [
+      style={({ pressed }) => [
         styles.button,
         secondary && styles.secondaryButton,
         disabled && styles.disabledButton,
         pressed && !disabled && styles.pressedButton,
-      ]}>
-      <Text style={[styles.buttonText, secondary && styles.secondaryButtonText]}>
+      ]}
+    >
+      <Text
+        style={[styles.buttonText, secondary && styles.secondaryButtonText]}
+      >
         {label}
       </Text>
     </Pressable>
@@ -1349,36 +1922,46 @@ const styles = StyleSheet.create({
   },
   content: {
     paddingHorizontal: 20,
-    paddingTop: 20,
+    paddingTop: 12,
     paddingBottom: 36,
   },
   header: {
-    marginBottom: 22,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    marginBottom: 12,
   },
   tabBar: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
     flexDirection: 'row',
-    gap: 10,
-    marginBottom: 18,
+    marginHorizontal: 14,
+    marginBottom: 4,
+    padding: 5,
   },
   tabButton: {
     alignItems: 'center',
-    backgroundColor: '#E8EEEB',
-    borderRadius: 10,
+    backgroundColor: 'transparent',
+    borderRadius: 11,
     flex: 1,
+    gap: 3,
     justifyContent: 'center',
-    minHeight: 46,
-    paddingHorizontal: 10,
+    minHeight: 54,
+    paddingHorizontal: 2,
   },
   selectedTabButton: {
-    backgroundColor: colors.accent,
+    backgroundColor: '#E8F3EE',
   },
   tabButtonText: {
-    color: colors.ink,
-    fontSize: 14,
-    fontWeight: '700',
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '600',
   },
   selectedTabButtonText: {
-    color: '#FFFFFF',
+    color: colors.accent,
+    fontWeight: '700',
+  },
+  pages: {
+    flex: 1,
   },
   eyebrow: {
     color: colors.accent,
@@ -1409,6 +1992,113 @@ const styles = StyleSheet.create({
   cardTitle: {
     color: colors.ink,
     fontSize: 17,
+    fontWeight: '700',
+  },
+  metricsCard: {
+    backgroundColor: '#FFFFFF',
+    borderColor: colors.border,
+    borderRadius: 18,
+    borderWidth: 1,
+    marginBottom: 20,
+    padding: 18,
+  },
+  metricsHeader: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  eyeButton: {
+    alignItems: 'center',
+    backgroundColor: '#E8F3EE',
+    borderRadius: 22,
+    height: 42,
+    justifyContent: 'center',
+    width: 42,
+  },
+  dailyEarningsValue: {
+    color: colors.ink,
+    fontSize: 32,
+    fontVariant: ['tabular-nums'],
+    fontWeight: '700',
+    marginTop: 14,
+  },
+  metricDivider: {
+    backgroundColor: colors.border,
+    height: 1,
+    marginVertical: 16,
+  },
+  metricGrid: {
+    flexDirection: 'row',
+    gap: 14,
+  },
+  metricItem: {
+    flex: 1,
+    minWidth: 0,
+  },
+  metricLabel: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  metricValue: {
+    color: colors.ink,
+    fontSize: 15,
+    fontWeight: '700',
+    marginTop: 5,
+  },
+  goalProgressTrack: {
+    backgroundColor: '#E8EEEB',
+    borderRadius: 4,
+    height: 7,
+    marginTop: 16,
+    overflow: 'hidden',
+  },
+  goalProgressValue: {
+    backgroundColor: colors.accent,
+    borderRadius: 4,
+    height: '100%',
+  },
+  linkText: {
+    color: colors.accent,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  odometerStatusPill: {
+    backgroundColor: '#EEF0EF',
+    borderRadius: 12,
+    marginLeft: 'auto',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  odometerStatusPillActive: {
+    backgroundColor: '#E4F3EA',
+  },
+  odometerStatusText: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+  },
+  odometerStatusTextActive: {
+    color: colors.accent,
+  },
+  tripMetrics: {
+    borderTopColor: colors.border,
+    borderTopWidth: 1,
+    gap: 15,
+    marginTop: 18,
+    paddingTop: 16,
+  },
+  tripMetric: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 4,
+  },
+  tripMetricValue: {
+    color: colors.ink,
+    fontSize: 15,
+    fontVariant: ['tabular-nums'],
     fontWeight: '700',
   },
   fareSignalCard: {
@@ -1549,10 +2239,72 @@ const styles = StyleSheet.create({
     marginLeft: 5,
     width: 30,
   },
-  presetRemoveButtonText: {
+  calendarOverlay: {
+    alignItems: 'center',
+    backgroundColor: 'rgba(0, 0, 0, 0.42)',
+    flex: 1,
+    justifyContent: 'center',
+    padding: 20,
+  },
+  calendarCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 20,
+  },
+  calendarTitle: {
+    color: colors.ink,
+    fontSize: 18,
+    fontWeight: '700',
+    marginBottom: 12,
+  },
+  calendarMonthHeader: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  calendarArrow: {
+    alignItems: 'center',
+    backgroundColor: '#F3F6F5',
+    borderRadius: 20,
+    height: 40,
+    justifyContent: 'center',
+    width: 40,
+  },
+  calendarMonth: {
+    color: colors.ink,
+    fontSize: 15,
+    fontWeight: '700',
+    textTransform: 'capitalize',
+  },
+  calendarGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  calendarCell: {
+    alignItems: 'center',
+    height: 42,
+    justifyContent: 'center',
+    width: '14.2857%',
+  },
+  calendarWeekday: {
     color: colors.muted,
-    fontSize: 22,
-    lineHeight: 24,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  calendarDay: {
+    borderRadius: 21,
+  },
+  selectedCalendarDay: {
+    backgroundColor: colors.accent,
+  },
+  calendarDayText: {
+    color: colors.ink,
+    fontSize: 14,
+  },
+  selectedCalendarDayText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
   paymentFilters: {
     flexDirection: 'row',
@@ -1732,11 +2484,6 @@ const styles = StyleSheet.create({
     height: 38,
     justifyContent: 'center',
     width: 38,
-  },
-  paymentAmountClearText: {
-    color: colors.ink,
-    fontSize: 25,
-    lineHeight: 28,
   },
   paymentPresetRow: {
     gap: 8,

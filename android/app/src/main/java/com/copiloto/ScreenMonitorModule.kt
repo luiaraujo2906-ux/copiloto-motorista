@@ -1,6 +1,5 @@
 package com.copiloto
 
-import android.app.DatePickerDialog
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -20,8 +19,6 @@ import java.io.ByteArrayOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
-import java.util.Calendar
-import java.util.Locale
 
 internal object ScreenMonitorSettings {
   private const val PREFERENCES = "screen_monitor"
@@ -254,10 +251,56 @@ class ScreenMonitorModule(
   fun setMonitoring(enabled: Boolean, promise: Promise) {
     try {
       ScreenMonitorSettings.setMonitoring(appContext, enabled)
+      if (!enabled) {
+        AccessibilityScreenService.currentService?.hideFareSignal()
+      }
       promise.resolve(null)
     } catch (error: Exception) {
       promise.reject("E_SCREEN_MONITOR_TOGGLE", "Could not update monitoring", error)
     }
+  }
+
+  @ReactMethod
+  fun showFareSignal(
+    fare: String,
+    distance: String,
+    time: String,
+    rate: String,
+    suggestedFare: String,
+    classification: String,
+    backgroundColor: String,
+    promise: Promise,
+  ) {
+    val service = AccessibilityScreenService.currentService
+    if (service == null) {
+      promise.reject(
+        "E_FARE_SIGNAL_SERVICE",
+        "The accessibility service is not connected; the fare signal cannot be shown.",
+      )
+      return
+    }
+
+    service.showFareSignal(
+      fare,
+      distance,
+      time,
+      rate,
+      suggestedFare,
+      classification,
+      backgroundColor,
+    ) { error ->
+      if (error == null) {
+        promise.resolve(null)
+      } else {
+        promise.reject("E_FARE_SIGNAL_OVERLAY", "Could not show the fare signal", error)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun hideFareSignal(promise: Promise) {
+    AccessibilityScreenService.currentService?.hideFareSignal()
+    promise.resolve(null)
   }
 
   @ReactMethod
@@ -301,6 +344,53 @@ class ScreenMonitorModule(
   }
 
   @ReactMethod
+  fun getDailyGoal(promise: Promise) {
+    try {
+      val preferences =
+        appContext.getSharedPreferences(FARE_SIGNAL_PREFERENCES, Context.MODE_PRIVATE)
+      if (preferences.contains(DAILY_GOAL)) {
+        val savedGoal = preferences.getString(DAILY_GOAL, null)?.toDoubleOrNull()
+        if (savedGoal == null || !savedGoal.isFinite() || savedGoal <= 0.0) {
+          throw IllegalStateException("Saved daily earnings goal is invalid.")
+        }
+        promise.resolve(savedGoal)
+      } else {
+        promise.resolve(null)
+      }
+    } catch (error: Exception) {
+      promise.reject("E_DAILY_GOAL_READ", "Could not read the daily earnings goal", error)
+    }
+  }
+
+  @ReactMethod
+  fun setDailyGoal(goal: Double?, promise: Promise) {
+    if (goal != null && (!goal.isFinite() || goal <= 0.0 || goal > MAX_DAILY_GOAL)) {
+      promise.reject(
+        "E_DAILY_GOAL_INVALID",
+        "Daily earnings goal must be greater than zero and at most $MAX_DAILY_GOAL.",
+      )
+      return
+    }
+
+    try {
+      val editor =
+        appContext.getSharedPreferences(FARE_SIGNAL_PREFERENCES, Context.MODE_PRIVATE).edit()
+      if (goal == null) {
+        editor.remove(DAILY_GOAL)
+      } else {
+        editor.putString(DAILY_GOAL, goal.toString())
+      }
+      if (!editor.commit()) {
+        promise.reject("E_DAILY_GOAL_WRITE", "Could not save the daily earnings goal")
+      } else {
+        promise.resolve(null)
+      }
+    } catch (error: Exception) {
+      promise.reject("E_DAILY_GOAL_WRITE", "Could not save the daily earnings goal", error)
+    }
+  }
+
+  @ReactMethod
   fun getPaymentData(promise: Promise) {
     try {
       promise.resolve(Arguments.createMap().apply {
@@ -325,64 +415,6 @@ class ScreenMonitorModule(
       })
     } catch (error: Exception) {
       promise.reject("E_PAYMENT_DATA_READ", "Could not read payment data", error)
-    }
-  }
-
-  @ReactMethod
-  fun showDatePicker(initialDate: String, promise: Promise) {
-    val parts = initialDate.split("-")
-    if (parts.size != 3) {
-      promise.reject("E_DATE_PICKER_INVALID", "Initial date must use YYYY-MM-DD format.")
-      return
-    }
-
-    val year = parts[0].toIntOrNull()
-    val month = parts[1].toIntOrNull()
-    val day = parts[2].toIntOrNull()
-    val calendar = Calendar.getInstance()
-    if (year == null || month == null || day == null) {
-      promise.reject("E_DATE_PICKER_INVALID", "Initial date is invalid.")
-      return
-    }
-    calendar.isLenient = false
-    try {
-      calendar.set(year, month - 1, day)
-      calendar.time
-    } catch (error: Exception) {
-      promise.reject("E_DATE_PICKER_INVALID", "Initial date is invalid.", error)
-      return
-    }
-
-    val activity = appContext.currentActivity
-    if (activity == null || activity.isFinishing) {
-      promise.reject("E_DATE_PICKER_ACTIVITY", "The app is not active.")
-      return
-    }
-
-    activity.runOnUiThread {
-      try {
-        val dialog = DatePickerDialog(
-          activity,
-          { _, selectedYear, selectedMonth, selectedDay ->
-            promise.resolve(
-              String.format(
-                Locale.US,
-                "%04d-%02d-%02d",
-                selectedYear,
-                selectedMonth + 1,
-                selectedDay,
-              ),
-            )
-          },
-          year,
-          month - 1,
-          day,
-        )
-        dialog.setOnCancelListener { promise.resolve(null) }
-        dialog.show()
-      } catch (error: Exception) {
-        promise.reject("E_DATE_PICKER_SHOW", "Could not open the date picker.", error)
-      }
     }
   }
 
@@ -525,7 +557,9 @@ class ScreenMonitorModule(
   private companion object {
     const val FARE_SIGNAL_PREFERENCES = "fare_signal"
     const val FARE_RATE_PER_KM = "fare_rate_per_km"
+    const val DAILY_GOAL = "daily_earnings_goal"
     const val DEFAULT_FARE_RATE_PER_KM = 1.5f
     const val MAX_FARE_RATE_PER_KM = 1_000.0
+    const val MAX_DAILY_GOAL = 1_000_000.0
   }
 }
