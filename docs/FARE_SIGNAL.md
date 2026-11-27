@@ -5,7 +5,8 @@ corrida. Quando a tela identificada como `ride-offer` contém os dados
 necessários, o painel do Copiloto exibe um cartão colorido com valor da corrida,
 distância total, tempo total, tarifa por quilômetro e classificação, além do
 valor sugerido com base na tarifa configurada. O cartão aparece sobre os apps
-monitorados e permanece visível enquanto a oferta continuar sendo detectada.
+monitorados e permanece visível enquanto a oferta continuar sendo detectada,
+salvo quando o motorista o fecha tocando no cartão.
 O semáforo à esquerda acende a luz correspondente à classificação, e a distância
 total recebe destaque visual; ícones ajudam a identificar valor, tempo e tarifa.
 Quando os custos do veículo estão configurados, o cartão também mostra os gastos
@@ -22,19 +23,20 @@ estimados de gasolina e óleo e o valor líquido da corrida.
    a oferta quando encontra categoria (`Moto` ou `Carro`), valor da corrida,
    trecho de embarque e trecho até o destino.
 3. `App.tsx` passa os campos extraídos, a tarifa desejada e, quando preenchidos,
-   os custos temporários do veículo para `calculateFareSignal` em
+   os custos do veículo para `calculateFareSignal` em
    `src/screen/fareSignal.ts`. Quando o resultado é válido, o app atualiza o
    cartão sobreposto pelo módulo nativo; quando a observação deixa de ser uma
-   oferta calculável, solicita a remoção. A tarifa desejada pode ser alterada na
-   seção **Tarifa por quilômetro** e é salva pelo módulo nativo nas preferências
-   privadas do app. Os dados de custos são mantidos apenas em memória e não são
-   persistidos.
+   oferta calculável, solicita a remoção. As configurações do Assistente e os
+   custos são salvos localmente com AsyncStorage. Na seção **Assistente**, o
+   motorista pode desligar o farol de valores ou a coleta automática de
+   pagamentos e ver uma prévia ilustrativa do cartão.
 4. `ScreenMonitorModule.kt` encaminha a chamada para
    `AccessibilityScreenService.kt`, que desenha uma janela
-   `TYPE_ACCESSIBILITY_OVERLAY` não focalizável e não tocável. A janela não tem
-   temporizador: permanece enquanto a oferta for detectada e é removida quando
-   a tela muda, o monitoramento é pausado, outro app passa ao primeiro plano ou
-   o serviço é interrompido.
+   `TYPE_ACCESSIBILITY_OVERLAY` não focalizável. O cartão pode ser fechado com
+   um toque; a janela não tem temporizador e permanece enquanto a oferta for
+   detectada e o farol estiver ligado. É removida quando a tela muda, o
+   monitoramento é pausado, outro app passa ao primeiro plano ou o serviço é
+   interrompido.
 
 ## Cálculo e classificação
 
@@ -82,7 +84,8 @@ deslocamentos após o destino não são considerados.
 | Limite de nós de acessibilidade | `AccessibilityScreenService.kt`, `maxNodes` | `500` | Limita a quantidade de nós visitados por análise. |
 | Limites de classificação | `src/screen/fareSignal.ts`, classificação em `calculateFareSignal` | `1.3` e `1.5` R$/km | Altera as fronteiras entre ruim, média e boa. Atualize também os testes em `fareSignal.test.ts`. |
 | Tarifa desejada pelo motorista | App: seção **Tarifa por quilômetro**; persistência em `ScreenMonitorModule.kt` | `1,50` R$/km | Determina o valor sugerido (`distância total * tarifa desejada`). Aceita valores maiores que zero até R$ 1.000,00/km; fica salva nas preferências privadas do Android. |
-| Custos do veículo | App: seção **Custos do veículo** | Sem valores iniciais | Rendimento (km/L), preço por litro, intervalo de troca (km) e preço por troca determinam os descontos de gasolina e óleo. Os campos são temporários e não são salvos. |
+| Custos do veículo | App: seção **Custos do veículo**; AsyncStorage | Sem valores iniciais | Rendimento (km/L), preço por litro, intervalo de troca (km) e preço por troca determinam os descontos de gasolina e óleo; são salvos localmente no dispositivo. |
+| Assistente | App: seção **Assistente**; AsyncStorage | Farol e coleta automática ligados | Permite desligar a sobreposição do farol e a abertura automática da coleta de pagamento. A inclusão manual de pagamentos continua disponível. |
 | Duração do farol | Observações do app e serviço de acessibilidade | Enquanto a oferta for detectada | O cartão é atualizado enquanto houver oferta calculável e ocultado quando ela deixa de ser identificada ou sai do primeiro plano. |
 | Cores | `src/screen/fareSignal.ts`, `backgroundColor` | vermelho `#C62828`, amarelo `#F9A825`, verde `#2E7D32` | Cor retornada pelo cálculo e aplicada ao cartão sobreposto. |
 | Formatos de extração | `src/screen/screenRegistry.ts`, definição `ride-offer` | moeda `R$`, tempo `min`, distância `m`/`km` | Determina quais textos formam uma oferta e quais dois trechos são usados. |

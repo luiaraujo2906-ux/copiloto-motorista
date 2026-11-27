@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   Animated,
   AppState,
@@ -17,6 +18,7 @@ import {
   ScrollView,
   StyleSheet,
   StatusBar,
+  Switch,
   Text,
   TextInput,
   View,
@@ -55,6 +57,40 @@ import {
 type IdentifiedScreen = NormalizedScreen & {
   screenDetection: ScreenDetection | null;
 };
+
+type AssistantSettings = {
+  fuelEfficiencyInput: string;
+  fuelPriceInput: string;
+  oilChangeIntervalInput: string;
+  oilPriceInput: string;
+  fareSignalEnabled: boolean;
+  automaticPaymentCollectionEnabled: boolean;
+};
+
+const ASSISTANT_SETTINGS_STORAGE_KEY = '@copiloto/assistant-settings-v1';
+const defaultAssistantSettings: AssistantSettings = {
+  fuelEfficiencyInput: '',
+  fuelPriceInput: '',
+  oilChangeIntervalInput: '',
+  oilPriceInput: '',
+  fareSignalEnabled: true,
+  automaticPaymentCollectionEnabled: true,
+};
+
+function isAssistantSettings(value: unknown): value is AssistantSettings {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const settings = value as Record<string, unknown>;
+  return (
+    typeof settings.fuelEfficiencyInput === 'string' &&
+    typeof settings.fuelPriceInput === 'string' &&
+    typeof settings.oilChangeIntervalInput === 'string' &&
+    typeof settings.oilPriceInput === 'string' &&
+    typeof settings.fareSignalEnabled === 'boolean' &&
+    typeof settings.automaticPaymentCollectionEnabled === 'boolean'
+  );
+}
 
 type AppTab = 'home' | 'history' | 'odometer' | 'settings';
 
@@ -188,10 +224,41 @@ function App() {
     DEFAULT_DRIVER_RATE_PER_KM,
   );
   const driverRatePerKmRef = useRef(DEFAULT_DRIVER_RATE_PER_KM);
-  const [fuelEfficiencyInput, setFuelEfficiencyInput] = useState('');
-  const [fuelPriceInput, setFuelPriceInput] = useState('');
-  const [oilChangeIntervalInput, setOilChangeIntervalInput] = useState('');
-  const [oilPriceInput, setOilPriceInput] = useState('');
+  const [fuelEfficiencyInput, setFuelEfficiencyInput] = useState(
+    defaultAssistantSettings.fuelEfficiencyInput,
+  );
+  const [fuelPriceInput, setFuelPriceInput] = useState(
+    defaultAssistantSettings.fuelPriceInput,
+  );
+  const [oilChangeIntervalInput, setOilChangeIntervalInput] = useState(
+    defaultAssistantSettings.oilChangeIntervalInput,
+  );
+  const [oilPriceInput, setOilPriceInput] = useState(
+    defaultAssistantSettings.oilPriceInput,
+  );
+  const [fareSignalEnabled, setFareSignalEnabled] = useState(
+    defaultAssistantSettings.fareSignalEnabled,
+  );
+  const fareSignalEnabledRef = useRef(
+    defaultAssistantSettings.fareSignalEnabled,
+  );
+  const [
+    automaticPaymentCollectionEnabled,
+    setAutomaticPaymentCollectionEnabled,
+  ] = useState(defaultAssistantSettings.automaticPaymentCollectionEnabled);
+  const automaticPaymentCollectionEnabledRef = useRef(
+    defaultAssistantSettings.automaticPaymentCollectionEnabled,
+  );
+  const [assistantSettingsReady, setAssistantSettingsReady] = useState(false);
+  const assistantSettingsReadyRef = useRef(false);
+  const [assistantSettingsWritable, setAssistantSettingsWritable] =
+    useState(false);
+  const [assistantSettingsError, setAssistantSettingsError] = useState<
+    string | null
+  >(null);
+  const assistantSettingsSaveQueueRef = useRef<Promise<void>>(
+    Promise.resolve(),
+  );
   const vehicleCostSettings = useMemo<VehicleCostSettings | null>(() => {
     const fuelEfficiencyKmPerLiter = parseAmount(fuelEfficiencyInput);
     const fuelPricePerLiter = parseAmount(fuelPriceInput);
@@ -219,6 +286,24 @@ function App() {
   ]);
   const vehicleCostSettingsRef = useRef(vehicleCostSettings);
   vehicleCostSettingsRef.current = vehicleCostSettings;
+  const assistantSettings = useMemo<AssistantSettings>(
+    () => ({
+      fuelEfficiencyInput,
+      fuelPriceInput,
+      oilChangeIntervalInput,
+      oilPriceInput,
+      fareSignalEnabled,
+      automaticPaymentCollectionEnabled,
+    }),
+    [
+      automaticPaymentCollectionEnabled,
+      fareSignalEnabled,
+      fuelEfficiencyInput,
+      fuelPriceInput,
+      oilChangeIntervalInput,
+      oilPriceInput,
+    ],
+  );
   const [dailyGoal, setDailyGoal] = useState<number | null>(null);
   const [dailyGoalInput, setDailyGoalInput] = useState('');
   const [dailyGoalBusy, setDailyGoalBusy] = useState(false);
@@ -273,13 +358,81 @@ function App() {
         return;
       }
 
-      const request = signal
-        ? screenMonitor.showFareSignal(signal)
-        : screenMonitor.hideFareSignal();
+      const request =
+        assistantSettingsReadyRef.current &&
+        fareSignalEnabledRef.current &&
+        signal
+          ? screenMonitor.showFareSignal(signal)
+          : screenMonitor.hideFareSignal();
       request.catch(error => setStatusError(getErrorMessage(error)));
     },
     [],
   );
+
+  useEffect(() => {
+    let active = true;
+    const loadAssistantSettings = async () => {
+      let writable = false;
+      try {
+        const serializedSettings = await AsyncStorage.getItem(
+          ASSISTANT_SETTINGS_STORAGE_KEY,
+        );
+        if (!active) {
+          return;
+        }
+        if (serializedSettings !== null) {
+          const storedSettings: unknown = JSON.parse(serializedSettings);
+          if (!isAssistantSettings(storedSettings)) {
+            throw new Error(
+              'As configurações salvas do Assistente são inválidas.',
+            );
+          }
+          setFuelEfficiencyInput(storedSettings.fuelEfficiencyInput);
+          setFuelPriceInput(storedSettings.fuelPriceInput);
+          setOilChangeIntervalInput(storedSettings.oilChangeIntervalInput);
+          setOilPriceInput(storedSettings.oilPriceInput);
+          fareSignalEnabledRef.current = storedSettings.fareSignalEnabled;
+          automaticPaymentCollectionEnabledRef.current =
+            storedSettings.automaticPaymentCollectionEnabled;
+          setFareSignalEnabled(storedSettings.fareSignalEnabled);
+          setAutomaticPaymentCollectionEnabled(
+            storedSettings.automaticPaymentCollectionEnabled,
+          );
+        }
+        writable = true;
+      } catch (error) {
+        if (active) {
+          setAssistantSettingsError(getErrorMessage(error));
+        }
+      } finally {
+        if (active) {
+          assistantSettingsReadyRef.current = true;
+          setAssistantSettingsReady(true);
+          setAssistantSettingsWritable(writable);
+        }
+      }
+    };
+    loadAssistantSettings();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!assistantSettingsReady || !assistantSettingsWritable) {
+      return;
+    }
+    assistantSettingsSaveQueueRef.current =
+      assistantSettingsSaveQueueRef.current
+        .then(() =>
+          AsyncStorage.setItem(
+            ASSISTANT_SETTINGS_STORAGE_KEY,
+            JSON.stringify(assistantSettings),
+          ),
+        )
+        .then(() => setAssistantSettingsError(null))
+        .catch(error => setAssistantSettingsError(getErrorMessage(error)));
+  }, [assistantSettings, assistantSettingsReady, assistantSettingsWritable]);
 
   const loadPaymentQr = useCallback(async (amount: number | null) => {
     const requestId = paymentQrRequestRef.current + 1;
@@ -437,6 +590,8 @@ function App() {
         };
         const screenId = identified.screenDetection?.id ?? null;
         if (
+          assistantSettingsReadyRef.current &&
+          automaticPaymentCollectionEnabledRef.current &&
           screenId === 'ride-completion' &&
           previousScreenIdRef.current !== 'ride-completion'
         ) {
@@ -562,7 +717,12 @@ function App() {
           )
         : null,
     );
-  }, [syncFareSignal, vehicleCostSettings]);
+  }, [
+    assistantSettingsReady,
+    fareSignalEnabled,
+    syncFareSignal,
+    vehicleCostSettings,
+  ]);
 
   const openAccessibilitySettings = async () => {
     setBusy(true);
@@ -825,6 +985,40 @@ function App() {
     } finally {
       setPixConfigBusy(false);
     }
+  };
+
+  const markAssistantSettingsChanged = () => {
+    setAssistantSettingsWritable(true);
+    setAssistantSettingsError(null);
+  };
+  const updateFuelEfficiencyInput = (value: string) => {
+    markAssistantSettingsChanged();
+    setFuelEfficiencyInput(value);
+  };
+  const updateFuelPriceInput = (value: string) => {
+    markAssistantSettingsChanged();
+    setFuelPriceInput(value);
+  };
+  const updateOilChangeIntervalInput = (value: string) => {
+    markAssistantSettingsChanged();
+    setOilChangeIntervalInput(value);
+  };
+  const updateOilPriceInput = (value: string) => {
+    markAssistantSettingsChanged();
+    setOilPriceInput(value);
+  };
+  const updateFareSignalEnabled = (enabled: boolean) => {
+    markAssistantSettingsChanged();
+    fareSignalEnabledRef.current = enabled;
+    setFareSignalEnabled(enabled);
+    if (!enabled) {
+      syncFareSignal(null);
+    }
+  };
+  const updateAutomaticPaymentCollectionEnabled = (enabled: boolean) => {
+    markAssistantSettingsChanged();
+    automaticPaymentCollectionEnabledRef.current = enabled;
+    setAutomaticPaymentCollectionEnabled(enabled);
   };
 
   const accessibilityEnabled = status?.accessibilityEnabled ?? false;
@@ -1157,8 +1351,8 @@ function App() {
                   </Text>
                   {tripVehicleCosts ? (
                     <Text style={styles.mutedText}>
-                      Gasolina {formatCurrency(tripVehicleCosts.fuelCost)} · Óleo{' '}
-                      {formatCurrency(tripVehicleCosts.oilCost)}
+                      Gasolina {formatCurrency(tripVehicleCosts.fuelCost)} ·
+                      Óleo {formatCurrency(tripVehicleCosts.oilCost)}
                     </Text>
                   ) : null}
                 </View>
@@ -1337,7 +1531,8 @@ function App() {
                       placeholder="Ex.: 12"
                       suffix="km/L"
                       value={fuelEfficiencyInput}
-                      onChangeText={setFuelEfficiencyInput}
+                      editable={assistantSettingsReady}
+                      onChangeText={updateFuelEfficiencyInput}
                     />
                     <VehicleCostInput
                       accessibilityLabel="Preço médio da gasolina na cidade"
@@ -1345,7 +1540,8 @@ function App() {
                       placeholder="Ex.: 5,80"
                       prefix="R$"
                       value={fuelPriceInput}
-                      onChangeText={setFuelPriceInput}
+                      editable={assistantSettingsReady}
+                      onChangeText={updateFuelPriceInput}
                     />
                     <VehicleCostInput
                       accessibilityLabel="Intervalo de troca do óleo em quilômetros"
@@ -1353,7 +1549,8 @@ function App() {
                       placeholder="Ex.: 5.000"
                       suffix="km"
                       value={oilChangeIntervalInput}
-                      onChangeText={setOilChangeIntervalInput}
+                      editable={assistantSettingsReady}
+                      onChangeText={updateOilChangeIntervalInput}
                     />
                     <VehicleCostInput
                       accessibilityLabel="Preço médio do óleo por troca"
@@ -1361,13 +1558,16 @@ function App() {
                       placeholder="Ex.: 180"
                       prefix="R$"
                       value={oilPriceInput}
-                      onChangeText={setOilPriceInput}
+                      editable={assistantSettingsReady}
+                      onChangeText={updateOilPriceInput}
                     />
                   </View>
                   <Text style={styles.privacyNote}>
-                    {vehicleCostSettings
-                      ? 'Estimativas atualizadas em tempo real. Os dados ficam somente na memória enquanto o app estiver aberto.'
-                      : 'Preencha os quatro campos para incluir os gastos na avaliação. Os dados não são salvos.'}
+                    {!assistantSettingsReady
+                      ? 'Carregando custos salvos...'
+                      : vehicleCostSettings
+                      ? 'Estimativas atualizadas em tempo real. Os valores ficam salvos localmente neste dispositivo.'
+                      : 'Preencha os quatro campos para incluir os gastos na avaliação. Os valores serão salvos localmente.'}
                   </Text>
                 </View>
                 <View style={styles.card}>
@@ -1479,6 +1679,62 @@ function App() {
                     onPress={savePixConfig}
                     secondary
                   />
+                </View>
+                <View style={styles.card}>
+                  <Text style={styles.cardTitle}>Assistente</Text>
+                  <View style={styles.assistantPreview}>
+                    <View style={styles.assistantPreviewTraffic}>
+                      <View style={styles.assistantPreviewLight} />
+                      <View style={styles.assistantPreviewLight} />
+                      <View
+                        style={[
+                          styles.assistantPreviewLight,
+                          styles.assistantPreviewLightActive,
+                        ]}
+                      />
+                    </View>
+                    <View style={styles.assistantPreviewContent}>
+                      <Text style={styles.assistantPreviewEyebrow}>
+                        EXEMPLO · FAROL DE VALORES
+                      </Text>
+                      <Text style={styles.assistantPreviewFare}>
+                        R$ 18,50 · 8,4 km
+                      </Text>
+                      <Text style={styles.mutedText}>
+                        Gasolina R$ 2,10 · Óleo R$ 0,35
+                      </Text>
+                      <Text style={styles.assistantPreviewNet}>
+                        Líquido R$ 16,05 · BOA
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={styles.mutedText}>
+                    Prévia ilustrativa do cartão que aparece sobre o app de
+                    motorista. Toque no cartão real para fechá-lo.
+                  </Text>
+                  <AssistantSettingToggle
+                    accessibilityLabel="Ligar ou desligar farol de valores"
+                    label="Farol de valores"
+                    description="Exibe a avaliação e os custos da corrida sobre o app de motorista."
+                    value={fareSignalEnabled}
+                    disabled={!assistantSettingsReady}
+                    onValueChange={updateFareSignalEnabled}
+                  />
+                  <View style={styles.assistantToggleDivider} />
+                  <AssistantSettingToggle
+                    accessibilityLabel="Ligar ou desligar coleta automática de pagamento"
+                    label="Coleta automática de pagamento"
+                    description="Abre a tela de recebimento ao detectar o fim de uma corrida."
+                    value={automaticPaymentCollectionEnabled}
+                    disabled={!assistantSettingsReady}
+                    onValueChange={updateAutomaticPaymentCollectionEnabled}
+                  />
+                  {assistantSettingsError ? (
+                    <Text style={styles.errorText}>
+                      Erro ao acessar as configurações locais:{' '}
+                      {assistantSettingsError}
+                    </Text>
+                  ) : null}
                 </View>
                 <View style={styles.card}>
                   <View style={styles.statusRow}>
@@ -1934,6 +2190,7 @@ function VehicleCostInput({
   placeholder,
   prefix,
   suffix,
+  editable,
 }: {
   accessibilityLabel: string;
   label: string;
@@ -1942,6 +2199,7 @@ function VehicleCostInput({
   placeholder: string;
   prefix?: string;
   suffix?: string;
+  editable: boolean;
 }) {
   return (
     <View style={styles.vehicleCostField}>
@@ -1950,6 +2208,7 @@ function VehicleCostInput({
         {prefix ? <Text style={styles.ratePrefix}>{prefix}</Text> : null}
         <TextInput
           accessibilityLabel={accessibilityLabel}
+          editable={editable}
           keyboardType="decimal-pad"
           onChangeText={onChangeText}
           placeholder={placeholder}
@@ -1959,6 +2218,39 @@ function VehicleCostInput({
         />
         {suffix ? <Text style={styles.rateSuffix}>{suffix}</Text> : null}
       </View>
+    </View>
+  );
+}
+
+function AssistantSettingToggle({
+  accessibilityLabel,
+  label,
+  description,
+  value,
+  disabled,
+  onValueChange,
+}: {
+  accessibilityLabel: string;
+  label: string;
+  description: string;
+  value: boolean;
+  disabled: boolean;
+  onValueChange: (value: boolean) => void;
+}) {
+  return (
+    <View style={styles.assistantToggleRow}>
+      <View style={styles.assistantToggleContent}>
+        <Text style={styles.assistantToggleTitle}>{label}</Text>
+        <Text style={styles.mutedText}>{description}</Text>
+      </View>
+      <Switch
+        accessibilityLabel={accessibilityLabel}
+        disabled={disabled}
+        onValueChange={onValueChange}
+        value={value}
+        trackColor={{ false: '#D5DBD7', true: colors.accent }}
+        thumbColor="#FFFFFF"
+      />
     </View>
   );
 }
@@ -2318,6 +2610,73 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 8,
     textAlign: 'right',
+  },
+  assistantToggleRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 12,
+    paddingVertical: 12,
+  },
+  assistantToggleContent: {
+    flex: 1,
+    gap: 3,
+  },
+  assistantToggleTitle: {
+    color: colors.ink,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  assistantToggleDivider: {
+    borderTopColor: colors.border,
+    borderTopWidth: 1,
+  },
+  assistantPreview: {
+    alignItems: 'center',
+    backgroundColor: '#F3F6F4',
+    borderColor: colors.border,
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 10,
+    marginTop: 6,
+    padding: 10,
+  },
+  assistantPreviewTraffic: {
+    alignItems: 'center',
+    backgroundColor: '#202925',
+    borderRadius: 10,
+    gap: 4,
+    padding: 5,
+  },
+  assistantPreviewLight: {
+    backgroundColor: '#424A46',
+    borderRadius: 6,
+    height: 11,
+    width: 11,
+  },
+  assistantPreviewLightActive: {
+    backgroundColor: '#2E7D32',
+  },
+  assistantPreviewContent: {
+    flex: 1,
+    gap: 2,
+  },
+  assistantPreviewEyebrow: {
+    color: colors.muted,
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+  },
+  assistantPreviewFare: {
+    color: colors.ink,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  assistantPreviewNet: {
+    color: colors.accent,
+    fontSize: 12,
+    fontWeight: '700',
   },
   presetInputRow: {
     alignItems: 'center',
